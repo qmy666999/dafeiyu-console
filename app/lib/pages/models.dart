@@ -4,14 +4,21 @@ import 'package:flutter/material.dart';
 
 import '../api/console.dart';
 import '../app_state.dart';
+import '../switching.dart';
 import '../widgets/ui.dart';
 import 'providers.dart';
 
 /// 模型页：看有哪些模型、切换大肥鱼用的模型、下载新模型、删除旧模型。
 class ModelsPage extends StatefulWidget {
-  const ModelsPage({super.key, required this.app, required this.active});
+  const ModelsPage({
+    super.key,
+    required this.app,
+    required this.switching,
+    required this.active,
+  });
 
   final AppState app;
+  final SwitchingState switching;
   final bool active;
 
   @override
@@ -28,6 +35,10 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
   bool _pulling = false;
   String? _pullTarget;
   PullProgress? _progress;
+
+  /// 本机供应商（kind=本机）的 id：点本机模型时切到它下面。
+  String? _localProviderId;
+  String? _localProviderName;
 
   /// 0 = 本机模型，1 = 供应商。
   int _tab = 0;
@@ -77,9 +88,25 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
       } catch (e) {
         debugPrint('读取当前模型失败（列表仍可显示）：$e');
       }
+      // 本机模型列表点一下要落到「本机供应商」上，不然当前在云端时会切不过去
+      String? localId;
+      String? localName;
+      try {
+        for (final p in await api.providers()) {
+          if (p.isLocal) {
+            localId = p.id;
+            localName = p.name;
+            break;
+          }
+        }
+      } catch (e) {
+        debugPrint('读取供应商列表失败（本机切换退回复位方式）：$e');
+      }
       if (!mounted) return;
       setState(() {
         _models = models;
+        _localProviderId = localId;
+        _localProviderName = localName;
         if (current != null) _current = current;
         _error = null;
       });
@@ -158,14 +185,27 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabs,
+      body: Column(
         children: <Widget>[
-          _localTab(theme),
-          ProvidersView(
-            key: _providersKey,
-            app: widget.app,
-            active: widget.active && onProviders,
+          // 切换提示条：不在切换时不占高度，也不拦点击
+          SwitchingBar(state: widget.switching),
+          Expanded(
+            child: TabBarView(
+              controller: _tabs,
+              children: <Widget>[
+                // 切换中要跟着刷新（把行压暗），所以这里包一层 AnimatedBuilder
+                AnimatedBuilder(
+                  animation: widget.switching,
+                  builder: (context, _) => _localTab(theme),
+                ),
+                ProvidersView(
+                  key: _providersKey,
+                  app: widget.app,
+                  switching: widget.switching,
+                  active: widget.active && onProviders,
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -349,10 +389,12 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
   Widget _modelTile(ThemeData theme, ModelInfo model) {
     final scheme = theme.colorScheme;
     final isCurrent = model.name == _current;
+    // 切换进行中只把这一行压暗（别处照常可点），不做全屏阻塞
+    final dimmed = _busy || widget.switching.switching;
 
     final tile = ListTile(
-      enabled: !_busy,
-      onTap: _busy ? null : () => _onTapModel(model),
+      enabled: !dimmed,
+      onTap: dimmed ? null : () => _onTapModel(model),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       leading: Container(
         width: 40,
@@ -404,7 +446,10 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
           : Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
     );
 
-    if (isCurrent || _busy) return tile;
+    // 切换中把这一行压暗（ListTile 的 enabled 不会改自绘文字颜色，这里显式压一层）
+    Widget dim(Widget child) => Opacity(opacity: dimmed ? 0.55 : 1, child: child);
+
+    if (isCurrent || dimmed) return dim(tile);
 
     return Dismissible(
       key: ValueKey<String>('model-${model.name}'),
@@ -421,7 +466,7 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
           ..removeWhere((m) => m.name == model.name));
         unawaited(_deleteRemote(model));
       },
-      child: tile,
+      child: dim(tile),
     );
   }
 
@@ -430,42 +475,35 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
       showCapsuleToast(context, '已经是大肥鱼在用的模型了');
       return;
     }
+    if (widget.switching.switching) {
+      showCapsuleToast(context, '正在切换中，等这一下完成');
+      return;
+    }
 
     final ok = await confirmAction(
       context,
       title: '切换模型？',
       message: '把大肥鱼切到 ${model.name}？\n\n'
-          '切换会重启大肥鱼，正在进行的对话会中断，通常 10–40 秒恢复。',
-      confirmText: '切换并重启',
-      destructive: true,
+          '换的是配置，不重启机器人，下一条消息就用新模型。',
+      confirmText: '切换',
     );
     if (!ok || !mounted) return;
 
-    setState(() => _starting = true);
-    final navigator = Navigator.of(context, rootNavigator: true);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => BlockingDialog(text: '正在切换到大肥鱼 ${model.name}…\n重启需要一会儿，别退出'),
-    );
-    try {
-      await widget.app.api.switchModel(model.name);
-      if (!mounted) return;
-      navigator.pop();
+    // 不弹模态、不阻塞：进度条由 SwitchingBar 显示，期间可以照常切 Tab
+    final localId = _localProviderId;
+    final model0 = model.name;
+    final done = localId == null
+        ? await widget.switching.switchLocalModel(model0)
+        : await widget.switching.switchProvider(
+            localId,
+            model0,
+            name: _localProviderName ?? '本机 Ollama',
+          );
+    if (!mounted) return;
+    if (done) {
       setState(() => _current = model.name);
       showCapsuleToast(context, '大肥鱼已切到 ${model.name}');
       unawaited(_load(silent: true));
-    } catch (e) {
-      debugPrint('切换模型失败：$e');
-      if (!mounted) return;
-      navigator.pop();
-      showCapsuleToast(
-        context,
-        e is ApiException ? e.message : '切换失败：$e',
-        isError: true,
-      );
-    } finally {
-      if (mounted) setState(() => _starting = false);
     }
   }
 

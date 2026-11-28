@@ -5,12 +5,19 @@ import 'package:flutter/services.dart';
 
 import '../api/console.dart';
 import '../app_state.dart';
+import '../switching.dart';
 import '../widgets/ui.dart';
 
 class StatusPage extends StatefulWidget {
-  const StatusPage({super.key, required this.app, required this.active});
+  const StatusPage({
+    super.key,
+    required this.app,
+    required this.switching,
+    required this.active,
+  });
 
   final AppState app;
+  final SwitchingState switching;
   final bool active;
 
   @override
@@ -25,17 +32,32 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   bool _loading = false;
   bool _busy = false;
   Timer? _timer;
+  int _seenSwitches = 0;
+
+  /// 刷新途中又被要求刷新时置位，本轮结束后补刷一次。
+  bool _refreshAgain = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _seenSwitches = widget.switching.doneCount;
+    widget.switching.addListener(_onSwitchingChanged);
     _refresh();
     if (widget.active) _startTimer();
   }
 
-  @override
+  /// 切换成功后立刻刷新一次，让「模型」那行马上换成新模型。
+  void _onSwitchingChanged() {
+    if (!mounted) return;
+    final done = widget.switching.doneCount;
+    if (done == _seenSwitches) return;
+    _seenSwitches = done;
+    debugPrint('切换完成，刷新状态页');
+    _refresh(silent: true);
+  }  @override
   void dispose() {
+    widget.switching.removeListener(_onSwitchingChanged);
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -76,7 +98,11 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   }
 
   Future<void> _refresh({bool silent = false}) async {
-    if (_busy) return;
+    if (_busy) {
+      // 正在刷的时候又要求刷新（比如切换刚完成）→ 这一轮结束再补一次，别丢掉
+      _refreshAgain = true;
+      return;
+    }
     _busy = true;
     if (!silent && mounted) {
       setState(() => _loading = true);
@@ -110,6 +136,10 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _loading = false);
       }
+      if (_refreshAgain) {
+        _refreshAgain = false;
+        unawaited(_refresh(silent: true));
+      }
     }
   }
 
@@ -137,58 +167,67 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: () => _refresh(silent: true),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-          children: <Widget>[
-            if (_error != null)
-              ErrorCard(message: _error!, onRetry: () => _refresh()),
-            const SectionLabel('服务'),
-            _servicesCard(status),
-            const SizedBox(height: 8),
-            SectionLabel(
-              '这台机器',
-              trailing: _updatedAt == null
-                  ? null
-                  : Text(
-                      '更新于 ${_clock(_updatedAt!)}',
+      body: Column(
+        children: <Widget>[
+          SwitchingBar(state: widget.switching),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () => _refresh(silent: true),
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                children: <Widget>[
+                  if (_error != null)
+                    ErrorCard(message: _error!, onRetry: () => _refresh()),
+                  const SectionLabel('服务'),
+                  _servicesCard(status),
+                  const SizedBox(height: 8),
+                  SectionLabel(
+                    '这台机器',
+                    trailing: _updatedAt == null
+                        ? null
+                        : Text(
+                            '更新于 ${_clock(_updatedAt!)}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                  ),
+                  _machineCard(status),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _busy ? null : _restartBot,
+                          icon: const Icon(Icons.restart_alt_rounded),
+                          label: const Text('重启大肥鱼'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _showMoreSheet,
+                          icon: const Icon(Icons.more_horiz_rounded),
+                          label: const Text('更多'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Center(
+                    child: Text(
+                      status == null ? '还没有数据，下拉刷新试试' : '每 30 秒自动刷新 · 切到后台会暂停',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
-            ),
-            _machineCard(status),
-            const SizedBox(height: 20),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _busy ? null : _restartBot,
-                    icon: const Icon(Icons.restart_alt_rounded),
-                    label: const Text('重启大肥鱼'),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    onPressed: _showMoreSheet,
-                    icon: const Icon(Icons.more_horiz_rounded),
-                    label: const Text('更多'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Center(
-              child: Text(
-                status == null ? '还没有数据，下拉刷新试试' : '每 30 秒自动刷新 · 切到后台会暂停',
-                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -245,8 +284,10 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                     providerName,
                     modelName ?? '还没选模型',
                     kind,
-                    if (vision != null) (vision ? '支持看图' : '不支持看图'),
                   ].join(' · ')),
+        // 「不支持看图」单独一段、用更淡的颜色，一眼能看出这家看不了图
+        tail: status == null ? null : (vision == null ? null : (vision ? '支持看图' : '不支持看图')),
+        tailStrong: vision == true,
       ),
     ];
 
@@ -574,6 +615,8 @@ class _ServiceRow {
     required this.up,
     required this.detail,
     this.warn = false,
+    this.tail,
+    this.tailStrong = false,
   });
 
   final String key;
@@ -582,6 +625,12 @@ class _ServiceRow {
   final bool? up;
   final String detail;
   final bool warn;
+
+  /// 副标题最后一段（比如「支持看图 / 不支持看图」），单独上色。
+  final String? tail;
+
+  /// 最后一段是否用「正常色」；false 时用更淡的 onSurfaceVariant。
+  final bool tailStrong;
 }
 
 class _ServiceTile extends StatelessWidget {
@@ -617,8 +666,23 @@ class _ServiceTile extends StatelessWidget {
       ),
       subtitle: Padding(
         padding: const EdgeInsets.only(top: 2),
-        child: Text(
-          row.detail,
+        child: Text.rich(
+          TextSpan(
+            children: <InlineSpan>[
+              TextSpan(text: row.detail),
+              if (row.tail != null)
+                TextSpan(
+                  text: ' · ${row.tail}',
+                  style: TextStyle(
+                    // 支持看图用正常字色，不支持用更淡的 onSurfaceVariant
+                    color: row.tailStrong
+                        ? (abnormal ? scheme.error : scheme.onSurface)
+                        : scheme.onSurfaceVariant,
+                    fontWeight: row.tailStrong ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+            ],
+          ),
           style: theme.textTheme.bodySmall?.copyWith(
             color: abnormal ? scheme.error : scheme.onSurfaceVariant,
           ),

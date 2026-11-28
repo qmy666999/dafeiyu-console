@@ -28,6 +28,16 @@ ws.onmessage = (ev) => {
     pending.delete(msg.id);
     if (msg.error) reject(new Error(JSON.stringify(msg.error)));
     else resolve(msg.result);
+    return;
+  }
+  // 拦截 POST：故意拖几秒，用来拍「切换中」那一瞬间
+  if (msg.method === 'Fetch.requestPaused') {
+    const { requestId, request } = msg.params;
+    const delay = globalThis.__postDelay ?? 0;
+    const isPost = request.method === 'POST';
+    setTimeout(() => {
+      ws.send(JSON.stringify({ id: nextId++, method: 'Fetch.continueRequest', params: { requestId } }));
+    }, isPost ? delay : 0);
   }
 };
 function send(method, params = {}) {
@@ -115,6 +125,23 @@ for (const action of actions) {
     });
     console.log('throttle', `${arg} KB/s`);
     await sleep(500);
+  } else if (verb === 'slowpost') {
+    // 让每个 POST 晚 arg 毫秒再放行（只在这次探针里生效）
+    globalThis.__postDelay = Number(arg);
+    await send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    console.log('slowpost', `${arg} ms`);
+    await sleep(200);
+  } else if (verb === 'latency') {
+    // 给每个请求加固定延迟（毫秒），用来把「切换中」那一瞬间拍下来
+    await send('Network.enable', {});
+    await send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: Number(arg),
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    });
+    console.log('latency', `${arg} ms`);
+    await sleep(300);
   } else if (verb === 'sem') {
     // 打开 Flutter 的语义树，方便按名字找元素
     const r = await send('Runtime.evaluate', {

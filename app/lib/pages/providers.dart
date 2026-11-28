@@ -2,13 +2,21 @@ import 'package:flutter/material.dart';
 
 import '../api/console.dart';
 import '../app_state.dart';
+import '../switching.dart';
+import '../vision.dart';
 import '../widgets/ui.dart';
 
 /// 供应商页（模型页的第二个 Tab）：看有哪些供应商、切到哪家、增删改。
 class ProvidersView extends StatefulWidget {
-  const ProvidersView({super.key, required this.app, required this.active});
+  const ProvidersView({
+    super.key,
+    required this.app,
+    required this.switching,
+    required this.active,
+  });
 
   final AppState app;
+  final SwitchingState switching;
   final bool active;
 
   @override
@@ -133,38 +141,32 @@ class ProvidersViewState extends State<ProvidersView> {
 
   Future<void> _switchTo(ProviderInfo provider, String model) async {
     if (busy) return;
+    if (widget.switching.switching) {
+      showCapsuleToast(context, '正在切换中，等这一下完成');
+      return;
+    }
     final ok = await confirmAction(
       context,
       title: '切换模型？',
       message: '把大肥鱼切到「${provider.name} / $model」？\n\n'
-          '会重启机器人，约 10–40 秒，正在聊的对话会断。',
-      confirmText: '切换并重启',
-      destructive: true,
+          '换的是配置，不重启机器人，下一条消息就用新模型。',
+      confirmText: '切换',
     );
     if (!ok) return;
     if (!mounted) return;
-    setState(() => _switching = true);
-    showBlocking(context, '正在切换…\n最长等 40 秒');
-    try {
-      await widget.app.api.switchProvider(provider.id, model: model);
-      if (!mounted) return;
-      Navigator.of(context, rootNavigator: true).pop();
-      showCapsuleToast(context, '切到 ${provider.name} / $model');
-      setState(() => _expandedId = null);
-      await reload(silent: true);
-    } on ApiException catch (e) {
-      debugPrint('切换供应商失败：$e');
-      if (!mounted) return;
-      Navigator.of(context, rootNavigator: true).pop();
-      showCapsuleToast(context, e.message, isError: true);
-    } catch (e) {
-      debugPrint('切换供应商失败（未知异常）：$e');
-      if (!mounted) return;
-      Navigator.of(context, rootNavigator: true).pop();
-      showCapsuleToast(context, '切换失败：$e', isError: true);
-    } finally {
-      if (mounted) setState(() => _switching = false);
-    }
+
+    // 不再弹模态框：顶部进度条由 SwitchingBar 负责，页面照常可操作
+    final done = await widget.switching.switchProvider(
+      provider.id,
+      model,
+      name: provider.name,
+    );
+    if (!mounted) return;
+    if (!done) return;
+
+    showCapsuleToast(context, '切到 ${provider.name} / $model');
+    setState(() => _expandedId = null);
+    await reload(silent: true);
   }
 
   Future<void> _delete(ProviderInfo provider) async {
@@ -449,7 +451,9 @@ class ProvidersViewState extends State<ProvidersView> {
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: InkWell(
-                onTap: busy ? null : () => _switchTo(provider, model),
+                onTap: (busy || widget.switching.switching)
+                    ? null
+                    : () => _switchTo(provider, model),
                 borderRadius: BorderRadius.circular(10),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -510,13 +514,18 @@ class _Preset {
   final bool vision;
 }
 
-const List<_Preset> _presets = <_Preset>[
-  _Preset('DeepSeek', 'DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-chat'),
-  _Preset('通义千问', '通义千问', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-max', vision: true),
-  _Preset('Kimi', 'Kimi', 'https://api.moonshot.cn/v1', 'moonshot-v1-8k', vision: true),
-  _Preset('智谱', '智谱', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4-plus', vision: true),
-  _Preset('硅基流动', '硅基流动', 'https://api.siliconflow.cn/v1', 'Qwen/Qwen2.5-72B-Instruct'),
-  _Preset('本机 Ollama', '本机 Ollama', 'http://192.168.31.154:11434/v1', 'qwen3:14b', vision: true),
+/// 「看图」默认值按模型表推断：云端纯文本模型（DeepSeek / qwen-max / moonshot-v1…）
+/// 默认不勾，本机 qwen3:14b 这种默认勾上。
+final List<_Preset> _presets = <_Preset>[
+  for (final row in <List<String>>[
+    <String>['DeepSeek', 'DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-chat'],
+    <String>['通义千问', '通义千问', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-max'],
+    <String>['Kimi', 'Kimi', 'https://api.moonshot.cn/v1', 'moonshot-v1-8k'],
+    <String>['智谱', '智谱', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4-plus'],
+    <String>['硅基流动', '硅基流动', 'https://api.siliconflow.cn/v1', 'Qwen/Qwen2.5-72B-Instruct'],
+    <String>['本机 Ollama', '本机 Ollama', 'http://192.168.31.154:11434/v1', 'qwen3:14b'],
+  ])
+    _Preset(row[0], row[1], row[2], row[3], vision: defaultVisionFor(row[3])),
 ];
 
 class _ProviderEditorPageState extends State<ProviderEditorPage> {
@@ -527,6 +536,7 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
 
   final List<String> _models = <String>[];
   bool _vision = false;
+  bool _visionTouched = false;
   bool _obscureKey = true;
   bool _busy = false;
   String? _resultText;
@@ -578,8 +588,11 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
       return;
     }
     setState(() {
-      if (!_models.contains(text)) _models.add(text);
+      final added = !_models.contains(text);
+      if (added) _models.add(text);
       _modelInput.clear();
+      // 用户没自己动过勾选框时，按模型表给个默认值（DeepSeek 这类默认不勾）
+      if (added && !_visionTouched) _vision = defaultVisionFor(text);
     });
   }
 
@@ -901,7 +914,12 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
                   const SizedBox(height: 6),
                   CheckboxListTile(
                     value: _vision,
-                    onChanged: _busy ? null : (value) => setState(() => _vision = value ?? false),
+                    onChanged: _busy
+                  ? null
+                  : (value) => setState(() {
+                        _vision = value ?? false;
+                        _visionTouched = true;
+                      }),
                     contentPadding: EdgeInsets.zero,
                     controlAffinity: ListTileControlAffinity.leading,
                     title: const Text('这个模型支持看图'),

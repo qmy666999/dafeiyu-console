@@ -4,7 +4,7 @@
 
 Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制台后端。
 
-当前版本：**0.3.0 (3)**
+当前版本：**0.3.1 (4)**
 
 仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
 下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
@@ -25,7 +25,7 @@ dafeiyu-console/
 │   │   ├── app_state.dart      服务器地址 + Token
 │   │   ├── appearance.dart     明暗模式、主题色
 │   │   └── main.dart
-│   ├── test/            8 条测试
+│   ├── test/            16 条测试
 │   └── pubspec.yaml
 ├── backend/
 │   ├── console.py       控制台后端（FastAPI，默认 0.0.0.0:9200）
@@ -65,7 +65,7 @@ keyPassword=***
 出正式包后复制成两个名字，中文名给用户看、ASCII 名传服务器：
 
 ```powershell
-$v = "0.3.0"
+$v = "0.3.1"
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\大肥鱼服务器-v$v.apk"
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\dafeiyu-console-v$v.apk"
@@ -127,11 +127,20 @@ curl -H "Authorization: Bearer wrong" http://127.0.0.1:9200/api/status   # 401
   点任意一行看详情；底部「重启大肥鱼」（二次确认）和「更多」。
   第四行显示当前用的是哪家供应商、哪个模型、本机还是云端、支不支持看图。
 - **模型**：两个 Tab。
-  - 「本机模型」：列出 Ollama 已下载的模型和大小，当前那个带「在用」；点别的模型 → 确认 → 切换（会重启大肥鱼）；
+  - 「本机模型」：列出 Ollama 已下载的模型和大小，当前那个带「在用」；点别的模型 → 确认 → 切换（只改配置，不重启机器人，下一条消息生效）；
     右上角 `＋` 输入模型名下载，进度条实时走，下载期间其他操作先停；左滑删模型（两道确认）。
-  - 「供应商」：列出所有供应商，在用那家打勾；点一家展开模型列表，点模型即切换；
+  - 「供应商」：列出所有供应商，在用那家打勾；点一家展开模型列表，点模型即切换（同样只改配置、不重启）；
     长按可编辑 / 删除（当前在用的不给删）。右上角 `＋` 打开新增页。
 - **设置**：外观、服务器地址、Token、关于，都是二级页。
+
+## 切换模型
+
+切换只改后端配置，机器人每条消息重读一次 `providers.json`，所以**不重启、不等 10–40 秒**。
+
+- 界面上没有全屏遮罩：顶部一条 3dp 的来回滚动进度条 + 一行「正在切换到 …」小字，别处照常能点；
+- 切换中的模型行只是压暗；连点两次只发一次请求；
+- 成功给胶囊提示，失败在顶部留具体原因和「重试」，6 秒后自己消失；
+- 状态页在切换完成后自动刷新（不等 30 秒定时器）。
 
 ## 供应商
 
@@ -152,7 +161,11 @@ curl -H "Authorization: Bearer wrong" http://127.0.0.1:9200/api/status   # 401
 
 配置存在服务器上的 `C:\matrix-ai\providers.json`（**不提交**，已在 `.gitignore` 里）。
 API Key 只在后端落地，接口只回 `sk-xxxx****`。
-云端供应商不勾看图时，发图会直接回「我现在用的这个模型看不了图，换回本地的就能看。」
+
+「支持看图」按模型自动判断：后端有一张已知模型表（`VISION_BY_MODEL`），App 的勾选框默认值跟着同一套规则走
+（`app/lib/vision.dart`），拿不准的默认不勾——宁可让用户自己勾，也不要把图片悄悄发给看不了图的云端模型。
+不支持的供应商收到图片时，机器人下载之前就直接回「我现在用的这个模型看不了图，换回本地的就能看。」；
+状态页那一行也会用更淡的字色写「不支持看图」。
 
 ## 外观
 

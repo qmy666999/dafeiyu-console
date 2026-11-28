@@ -5,6 +5,8 @@ import 'package:dafeiyu_console/api/console.dart';
 import 'package:dafeiyu_console/app_state.dart';
 import 'package:dafeiyu_console/appearance.dart';
 import 'package:dafeiyu_console/main.dart';
+import 'package:dafeiyu_console/switching.dart';
+import 'package:dafeiyu_console/vision.dart';
 import 'package:dafeiyu_console/update/update_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,15 +22,15 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '大肥鱼控制台',
       packageName: 'chat.dafeiyu.console',
-      version: '0.3.0',
-      buildNumber: '3',
+      version: '0.3.1',
+      buildNumber: '4',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final app = AppState();
     await app.load();
-    expect(app.appVersion, '0.3.0 (3)');
-    expect(app.appVersionLabel, '0.3.0 (3)');
+    expect(app.appVersion, '0.3.1 (4)');
+    expect(app.appVersionLabel, '0.3.1 (4)');
   });
 
   test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {
@@ -116,7 +118,9 @@ void main() {
   testWidgets('启动先出界面，不等网络', (tester) async {
     final app = AppState();
     final appearance = AppearanceController();
-    await tester.pumpWidget(DafeiyuApp(app: app, appearance: appearance));
+    await tester.pumpWidget(
+      DafeiyuApp(app: app, appearance: appearance, switching: SwitchingState(app: app)),
+    );
 
     expect(find.byType(MaterialApp), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsWidgets);
@@ -207,5 +211,32 @@ void main() {
         )),
       );
     });
+  });
+
+  group('看图默认值', () {
+    test('本地的 qwen3:14b 默认支持，云端纯文本默认不支持', () {
+      expect(defaultVisionFor('qwen3:14b'), isTrue);
+      expect(defaultVisionFor('qwen3-vl:4b'), isTrue);
+      expect(defaultVisionFor('qwen2.5-vl:3b'), isTrue);
+      expect(defaultVisionFor('deepseek-chat'), isFalse);
+      expect(defaultVisionFor('deepseek-reasoner'), isFalse);
+      expect(defaultVisionFor('qwen-max'), isFalse);
+      expect(defaultVisionFor('glm-4-plus'), isFalse);
+      expect(defaultVisionFor('moonshot-v1-8k'), isFalse);
+      expect(defaultVisionFor('Qwen/Qwen2.5-72B-Instruct'), isFalse);
+      expect(defaultVisionFor(''), isFalse);
+    });
+
+    test('名字里带 vl / vision 的认成能看图', () {
+      expect(defaultVisionFor('some-vl-model'), isTrue);
+      expect(defaultVisionFor('internal-vision-preview'), isTrue);
+    });
+  });
+
+  testWidgets('没在切换时，顶部提示条不占位置', (tester) async {
+    final state = SwitchingState(app: AppState());
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SwitchingBar(state: state))));
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.textContaining('正在切换'), findsNothing);
   });
 }

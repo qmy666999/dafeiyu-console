@@ -4,22 +4,30 @@ import 'package:flutter/material.dart';
 import 'app_state.dart';
 import 'appearance.dart';
 import 'pages/home.dart';
+import 'switching.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   final app = AppState();
   final appearance = AppearanceController();
-  runApp(DafeiyuApp(app: app, appearance: appearance));
+  final switching = SwitchingState(app: app);
+  runApp(DafeiyuApp(app: app, appearance: appearance, switching: switching));
   // 故意不 await：先把界面画出来，再异步读本地设置（不碰网络）。
   app.load();
   appearance.load();
 }
 
 class DafeiyuApp extends StatelessWidget {
-  const DafeiyuApp({super.key, required this.app, required this.appearance});
+  const DafeiyuApp({
+    super.key,
+    required this.app,
+    required this.appearance,
+    required this.switching,
+  });
 
   final AppState app;
   final AppearanceController appearance;
+  final SwitchingState switching;
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +63,11 @@ class DafeiyuApp extends StatelessWidget {
                     themeMode: appearance.materialThemeMode,
                     theme: _theme(lightScheme),
                     darkTheme: _theme(darkScheme),
-                    home: HomeShell(app: app, appearance: appearance),
+                    home: HomeShell(
+                      app: app,
+                      appearance: appearance,
+                      switching: switching,
+                    ),
                   ),
                 );
               },

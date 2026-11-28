@@ -60,6 +60,11 @@ try:  # 模型供应商（providers.json + 统一 OpenAI 兼容调用）
 except Exception:  # pragma: no cover
     prov = None
 
+try:  # 令牌缓存：同一个账号只登录一次，避免设备列表被撑爆
+    from matrix_token import load as tok_load, save as tok_save, valid as tok_valid
+except Exception:  # pragma: no cover
+    tok_load = tok_save = tok_valid = None
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -83,12 +88,15 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").r
 # ---------- 供应商 ----------
 # 所有模型调用都走 OpenAI 兼容协议（云端和本机 Ollama 一样），
 # 具体用哪家、哪个模型，看 providers.json 的 active_provider / active_model。
-_PROVIDER = None
-if prov is not None:
+# 切换模型/供应商不重启进程：每条消息都调 current_provider() 重新读（providers.load 有 mtime 缓存）。
+def current_provider():
+    if prov is None:
+        return None
     try:
-        _PROVIDER = prov.active()
+        return prov.active()
     except Exception:  # noqa: BLE001
-        _PROVIDER = None
+        log.warning("读 providers.json 失败，沿用上一次能用的配置", exc_info=True)
+        return None
 
 
 def _provider_kind(p):
@@ -97,14 +105,12 @@ def _provider_kind(p):
     return "本机" if ("127.0.0.1" in url or "localhost" in url or "192.168." in url) else "云端"
 
 
-if _PROVIDER is not None:
-    PROVIDER_NAME = _PROVIDER.get("name") or _PROVIDER.get("id") or "?"
-    PROVIDER_KIND = _provider_kind(_PROVIDER)
-else:
-    PROVIDER_NAME, PROVIDER_KIND = "未配置", "?"
+_BOOT_PROVIDER = current_provider()
+PROVIDER_NAME = ((_BOOT_PROVIDER or {}).get("name") or (_BOOT_PROVIDER or {}).get("id") or "未配置")
+PROVIDER_KIND = _provider_kind(_BOOT_PROVIDER) if _BOOT_PROVIDER else "?"
 
 DEFAULT_MODEL = (
-    (prov.model_of(_PROVIDER) if (prov is not None and _PROVIDER is not None) else "")
+    (prov.model_of(_BOOT_PROVIDER) if (prov is not None and _BOOT_PROVIDER is not None) else "")
     or os.environ.get("DEFAULT_MODEL", "qwen3:14b")
 )
 VISION_UNSUPPORTED_REPLY = "我现在用的这个模型看不了图，换回本地的就能看。"
@@ -353,7 +359,7 @@ async def summarize_day(day):
     if not dlg.strip():
         return False
     try:
-        text = await once_chat(DEFAULT_MODEL, [
+        text = await once_chat(current_model(), [
             {"role": "user", "content": mem.SUMMARY_PROMPT % dlg[:6000]},
         ])
     except Exception:
@@ -431,12 +437,14 @@ async def vision_chat(image_bytes, question):
     vision=false 的供应商（DeepSeek 之类）不硬发：直接回一句人话，
     否则用户发图会报错，或者模型瞎编。
     """
-    if prov is None or _PROVIDER is None:
+    p = current_provider()
+    if prov is None or p is None:
         raise _no_provider()
-    if not _PROVIDER.get("vision"):
+    if not p.get("vision"):
+        log.info("当前供应商 %s 不支持看图，直接回拒", p.get("id"))
         return VISION_UNSUPPORTED_REPLY
 
-    model = _PROVIDER.get("vision_model") or prov.model_of(_PROVIDER)
+    model = p.get("vision_model") or prov.model_of(p)
     b64 = base64.b64encode(image_bytes).decode()
     messages = [{
         "role": "user",
@@ -446,7 +454,7 @@ async def vision_chat(image_bytes, question):
         ],
     }]
     try:
-        return await prov.chat_once(_PROVIDER, messages, model=model, timeout=TIMEOUT)
+        return await prov.chat_once(p, messages, model=model, timeout=TIMEOUT)
     except prov.ProviderError as exc:
         if exc.status == 404:
             raise RuntimeError(
@@ -474,6 +482,13 @@ async def handle_image(client, room, event, names):
     caption = strip_names(body, names) if body and "m.image" not in body else ""
     question = caption or "用中文说说这张图里有什么，重点说人/物品/文字。简短一点。"
 
+    # 当前供应商看不了图：连下载都省了，直接在群里说清楚，别硬发也别让模型瞎猜
+    p_now = current_provider()
+    if not (p_now or {}).get("vision"):
+        log.info("当前供应商 %s 不支持看图，直接回拒（不发请求）", (p_now or {}).get("id"))
+        await send_md(client, room.room_id, VISION_UNSUPPORTED_REPLY)
+        return
+
     async with room_locks[room.room_id]:
         try:
             img = await _download_media(client, url)
@@ -491,7 +506,7 @@ async def handle_image(client, room, event, names):
         answer = (answer or "").strip() or "图我看到了，但一时说不出重点。"
         # 用大肥鱼的口吻再包一层
         try:
-            model = room_model.get(room.room_id, DEFAULT_MODEL)
+            model = current_model(room.room_id)
             base = room_system.get(room.room_id, SYSTEM_PROMPT)
             sys_prompt = base
             if feiyu_persona is not None:
@@ -682,11 +697,12 @@ VISION_KEEP_ALIVE = os.environ.get("VISION_KEEP_ALIVE", "20s")
 
 async def list_models():
     """当前供应商有哪些模型。拉不到就退回 providers.json 里手写的列表。"""
-    if prov is not None and _PROVIDER is not None:
-        names = await prov.list_models(_PROVIDER)
+    p = current_provider()
+    if prov is not None and p is not None:
+        names = await prov.list_models(p)
         if names:
             return names
-        return list(_PROVIDER.get("models") or [])
+        return list(p.get("models") or [])
     # 没配 providers.json 时退回老的 Ollama tags（向后兼容）
     try:
         async with _http(15) as c:
@@ -702,18 +718,32 @@ def _no_provider():
     return RuntimeError("没有可用的模型供应商：检查 providers.json 的 active_provider")
 
 
+def current_model(room_id=None):
+    """这个房间现在该用哪个模型：房间覆盖 > providers.json 的 active_model。"""
+    if room_id is not None and room_model.get(room_id):
+        return room_model[room_id]
+    p = current_provider()
+    if p is not None and prov is not None:
+        m = prov.model_of(p)
+        if m:
+            return m
+    return DEFAULT_MODEL
+
+
 async def stream_chat(model, messages):
-    if prov is None or _PROVIDER is None:
+    p = current_provider()
+    if prov is None or p is None:
         raise _no_provider()
-    async for piece in prov.chat_stream(_PROVIDER, messages, model=model,
+    async for piece in prov.chat_stream(p, messages, model=model,
                                         temperature=TEMPERATURE, timeout=TIMEOUT):
         yield piece
 
 
 async def once_chat(model, messages):
-    if prov is None or _PROVIDER is None:
+    p = current_provider()
+    if prov is None or p is None:
         raise _no_provider()
-    return await prov.chat_once(_PROVIDER, messages, model=model,
+    return await prov.chat_once(p, messages, model=model,
                                 temperature=TEMPERATURE, timeout=TIMEOUT)
 
 
@@ -1068,7 +1098,7 @@ async def handle_command(client, room, text):
 
     if cmd == "!model":
         if not arg:
-            cur = room_model.get(room.room_id, DEFAULT_MODEL)
+            cur = current_model(room.room_id)
             models = await list_models()
             listed = "\n".join("- `%s`" % m for m in models) if models else "（读不到模型列表）"
             await send_md(client, room.room_id,
@@ -1261,7 +1291,7 @@ async def handle_command(client, room, text):
         return
 
     if cmd == "!压缩":
-        ok = await compact_history(room.room_id, room_model.get(room.room_id, DEFAULT_MODEL))
+        ok = await compact_history(room.room_id, current_model(room.room_id))
         if ok:
             await send_md(client, room.room_id, "压好了：老的那半变成一份笔记，最近的还留着。")
         else:
@@ -1326,7 +1356,7 @@ async def compact_history(room_id, model):
 
 
 async def answer(client, room, text):
-    model = room_model.get(room.room_id, DEFAULT_MODEL)
+    model = current_model(room.room_id)
     sys_prompt = room_system.get(room.room_id, SYSTEM_PROMPT)
     if feiyu_persona is not None:
         # 「大肥鱼」人格：把角色设定 + 当前心情/饱腹度拼进系统提示词
@@ -1561,7 +1591,7 @@ def _shorten_proactive(text, limit=24):
 async def send_proactive(client, room):
     """给某个房间主动发一条消息；成功返回 True"""
     room_id = room.room_id
-    model = room_model.get(room_id, DEFAULT_MODEL)
+    model = current_model(room_id)
     st = proactive_state.setdefault(room_id, {})
     recent = st.get("recent", [])
 
@@ -1670,11 +1700,27 @@ async def main():
         return
 
     client = AsyncClient(HOMESERVER, USER_ID)
-    resp = await client.login(PASSWORD, device_name="local-ai-bot")
-    if not isinstance(resp, LoginResponse):
-        log.error("登录失败：%s", resp)
-        return
-    log.info("登录成功：%s", client.user_id)
+    cached = tok_load("bot") if tok_load else None
+    if (cached and cached.get("user_id") == USER_ID
+            and await tok_valid(HOMESERVER, cached["access_token"])):
+        client.restore_login(
+            user_id=USER_ID,
+            device_id=cached.get("device_id") or "LOCALAIBOT",
+            access_token=cached["access_token"],
+        )
+        log.info("复用缓存令牌登录：%s（设备 %s）", client.user_id, client.device_id)
+    else:
+        resp = await client.login(PASSWORD, device_name="local-ai-bot")
+        if not isinstance(resp, LoginResponse):
+            log.error("登录失败：%s", resp)
+            return
+        if tok_save:
+            tok_save("bot", {
+                "user_id": USER_ID,
+                "device_id": client.device_id,
+                "access_token": client.access_token,
+            })
+        log.info("登录成功：%s（设备 %s）", client.user_id, client.device_id)
 
     # 机器人自己的头像：好友接受事件里要带上，读不到就用配置里的兜底值
     global _bot_avatar
@@ -1693,16 +1739,20 @@ async def main():
     except Exception as exc:
         log.warning("设置显示名失败：%s", exc)
 
+    _start_p = current_provider()
+    _start_model = current_model()
     log.info("模型供应商：%s（%s）· 当前模型 %s · 看图 %s",
-             PROVIDER_NAME, PROVIDER_KIND, DEFAULT_MODEL,
-             "支持" if (_PROVIDER or {}).get("vision") else "不支持")
+             (_start_p or {}).get("name") or "未配置",
+             _provider_kind(_start_p) if _start_p else "?",
+             _start_model,
+             "支持" if (_start_p or {}).get("vision") else "不支持")
     models = await list_models()
     if models:
         log.info("可用模型：%s", "、".join(models))
-        if DEFAULT_MODEL not in models:
-            log.warning("当前模型 %s 不在列表里，先用 !model 换一个", DEFAULT_MODEL)
+        if _start_model not in models:
+            log.warning("当前模型 %s 不在列表里，先用 !model 换一个", _start_model)
     else:
-        log.warning("读不到模型列表，确认 %s 可达", (_PROVIDER or {}).get("base_url") or OLLAMA_URL)
+        log.warning("读不到模型列表，确认 %s 可达", (_start_p or {}).get("base_url") or OLLAMA_URL)
 
     async def cb_text(room, event):
         try:

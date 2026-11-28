@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../appearance.dart';
+import '../switching.dart';
 import 'models.dart';
 import 'settings.dart';
 import 'status.dart';
@@ -10,10 +11,16 @@ import 'status.dart';
 ///
 /// 页面按需构建（没点过的页签不发起网络请求），切换后保活。
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key, required this.app, required this.appearance});
+  const HomeShell({
+    super.key,
+    required this.app,
+    required this.appearance,
+    required this.switching,
+  });
 
   final AppState app;
   final AppearanceController appearance;
+  final SwitchingState switching;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -34,8 +41,16 @@ class _HomeShellState extends State<HomeShell> {
 
     final scheme = Theme.of(context).colorScheme;
     final pages = <Widget>[
-      StatusPage(app: app, active: _index == 0),
-      ModelsPage(app: app, active: _index == 1),
+      StatusPage(
+        app: app,
+        switching: widget.switching,
+        active: _index == 0,
+      ),
+      ModelsPage(
+        app: app,
+        switching: widget.switching,
+        active: _index == 1,
+      ),
       SettingsPage(app: app, appearance: widget.appearance),
     ];
 

@@ -24,6 +24,51 @@ TRUST_ENV = os.environ.get("PROVIDER_TRUST_ENV", "0").lower() in ("1", "true", "
 
 DEFAULT_HEADERS = {"Content-Type": "application/json"}
 
+# 已知模型的看图能力（任务书《切换提速与看图标记》给的表）。
+# 新增供应商时 vision 默认 false，只有明确支持的模型才 true。
+VISION_BY_MODEL = {
+    "qwen3:14b": True,
+    "qwen3-vl:4b": True,
+    "qwen2.5-vl:3b": True,
+    "deepseek-chat": False,
+    "deepseek-reasoner": False,
+    "qwen-max": False,
+    "qwen-plus": False,
+    "qwen-turbo": False,
+    "qwen-vl-max": True,
+    "qwen-vl-plus": True,
+    "glm-4-plus": False,
+    "glm-4-flash": False,
+    "glm-4v": True,
+}
+
+# load() 的缓存：{"mtime": int|None, "data": dict|None}
+_cache: dict = {"mtime": None, "data": None}
+
+
+def default_vision(model: str | None) -> bool:
+    """没有显式配置时，按模型名判看图能力；拿不准一律 false。"""
+    m = (model or "").strip().lower()
+    if not m:
+        return False
+    if m in VISION_BY_MODEL:
+        return VISION_BY_MODEL[m]
+    if m.startswith("moonshot-v1"):
+        return False
+    if "-vl" in m or "vision" in m:
+        return True
+    return False
+
+
+def normalize_provider(p: dict) -> dict:
+    """补齐字段：vision 缺省时按模型推断（默认 false），enabled 默认开。"""
+    p.setdefault("enabled", True)
+    if p.get("vision") is None:
+        p["vision"] = default_vision(model_of(p))
+    else:
+        p["vision"] = bool(p["vision"])
+    return p
+
 
 class ProviderError(RuntimeError):
     """带人话说明的供应商错误。message 里保证没有完整 key。"""
@@ -59,21 +104,50 @@ def _http(timeout: float) -> httpx.AsyncClient:
 
 
 def load() -> dict:
-    if not PROVIDERS_FILE.exists():
+    """读 providers.json，按 mtime 缓存。
+
+    切换模型/供应商时控制台只改这个文件、不重启机器人；机器人每条消息都
+    调一次 load()，文件没变就走缓存，变了立刻读到新配置。
+    """
+    try:
+        mtime = PROVIDERS_FILE.stat().st_mtime_ns
+    except OSError:
+        _cache["mtime"] = None
+        _cache["data"] = None
         return {"active_provider": "", "providers": []}
+
+    if _cache["data"] is not None and _cache["mtime"] == mtime:
+        return _cache["data"]
+
     try:
         cfg = json.loads(PROVIDERS_FILE.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
-        return {"active_provider": "", "providers": []}
+        # 文件正在被替换成半个 JSON 时，宁可退回上一次的好配置
+        return _cache["data"] or {"active_provider": "", "providers": []}
+
     cfg.setdefault("active_provider", "")
     cfg.setdefault("providers", [])
+    for p in cfg["providers"]:
+        normalize_provider(p)
+    _cache["mtime"] = mtime
+    _cache["data"] = cfg
     return cfg
 
 
 def save(cfg: dict) -> None:
+    """原子写：先写 .tmp 再 rename，机器人永远读不到半个 JSON。"""
+    PROVIDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = str(PROVIDERS_FILE) + ".tmp"
+    # ensure_ascii=False 很重要：中文名字不要变成 \uXXXX（上一轮房间里的 ????? 就是编码问题）
     Path(tmp).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, PROVIDERS_FILE)
+    # 自己写完立刻让缓存失效，同一个进程里读到的也是新值
+    try:
+        _cache["mtime"] = PROVIDERS_FILE.stat().st_mtime_ns
+        _cache["data"] = cfg
+    except OSError:
+        _cache["mtime"] = None
+        _cache["data"] = None
 
 
 def find(cfg: dict, provider_id: str) -> dict | None:

@@ -197,6 +197,11 @@ async def wait_port(port: int, seconds: float) -> bool:
 async def restart_bot() -> dict:
     """杀掉 bot，交给 supervisor 拉起来（supervisor 每轮都重读 bot.env）。"""
     before = ps_count(BOT_RE)
+    # 先留标记，supervisor 看到就立刻重启、不计入崩溃退避（否则连点几次重启会退避到几分钟）
+    try:
+        (BASE / "bot" / "restart.request").write_text("console", encoding="utf-8")
+    except OSError:
+        pass
     kill_by_pattern(BOT_RE)
     log("restart bot: killed %s process(es)" % before)
     for _ in range(40):
@@ -460,7 +465,10 @@ async def add_provider(body: dict, authorization: str | None = Header(None)):
         "models": models,
         "active_model": (body.get("activeModel") or body.get("active_model") or
                          (models[0] if models else "")),
-        "vision": bool(body.get("vision")),
+        # 没勾「支持看图」就一定是 false；没传的话按已知模型表猜（默认 false）
+        "vision": bool(body.get("vision")) if body.get("vision") is not None
+                  else prov.default_vision((body.get("activeModel") or body.get("active_model")
+                                            or (models[0] if models else ""))),
         "vision_model": (body.get("visionModel") or body.get("vision_model") or "").strip(),
         "enabled": bool(body.get("enabled", True)),
     }
@@ -570,11 +578,14 @@ async def set_bot_provider(body: dict, authorization: str | None = Header(None))
     if not model:
         raise HTTPException(400, "这个供应商还没有模型，先选一个或拉一下列表")
 
+    # 切换 = 只改配置，不重启：机器人每条消息都重读 providers.json，
+    # 下一条消息就用新模型/新供应商。整个请求应该在 100ms 以内。
     cfg["active_provider"] = pid
     p["active_model"] = model
+    prov.normalize_provider(p)
     save_cfg(cfg)
 
-    # settings.json 的 model 会热覆盖 env，bot.env / settings.json 一起改，两边才一致
+    # settings.json 的 model 会热覆盖 env。机器人已经不看它了，但留着两边一致，别的地方好排查。
     edit_env_line(BOT_ENV, bot_model_key(), model)
     settings = {}
     if BOT_SETTINGS.exists():
@@ -587,12 +598,9 @@ async def set_bot_provider(body: dict, authorization: str | None = Header(None))
     Path(tmp).write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, BOT_SETTINGS)
 
-    log("切供应商 -> %s / %s，重启 bot" % (pid, model))
-    res = await restart_bot()
-    if not res.get("running"):
-        raise HTTPException(400, "配置已改，但 bot 没起来，去看 logs\\supervisor.log")
+    log("切供应商 -> %s / %s（不重启，下一条消息生效）" % (pid, model))
     return ok({"provider": pid, "name": p.get("name"), "model": model,
-               "vision": bool(p.get("vision")), "restarted": True})
+               "vision": bool(p.get("vision")), "restarted": False})
 
 
 # ---------------------------------------------------------------- 大肥鱼
@@ -642,11 +650,28 @@ async def set_bot_model(body: dict, authorization: str | None = Header(None)):
     if not model:
         raise HTTPException(400, "缺少 model")
 
-    async with httpx.AsyncClient(timeout=20) as c:
-        tags = (await c.get(OLLAMA + "/api/tags")).json()
-    names = [m.get("name") for m in tags.get("models", [])]
-    if model not in names:
-        raise HTTPException(400, "模型 %s 还没下载（本机有：%s）" % (model, "、".join(names[:8])))
+    cfg = load_cfg()
+    pid = ((body or {}).get("provider") or cfg.get("active_provider") or "").strip()
+    if not pid:
+        raise HTTPException(400, "没有可切换的供应商：先加一个")
+    p = provider_conflict(cfg, pid)
+    if not p.get("enabled", True):
+        raise HTTPException(400, "供应商 %s 已停用，先启用再切" % pid)
+    prov.normalize_provider(p)
+
+    # 本机的模型必须先下好；云端只要求它在列表里（列表空就信任用户填的）
+    if provider_kind(p) == "本机":
+        async with httpx.AsyncClient(timeout=20) as c:
+            tags = (await c.get(OLLAMA + "/api/tags")).json()
+        names = [m.get("name") for m in tags.get("models", [])]
+        if model not in names:
+            raise HTTPException(400, "模型 %s 还没下载（本机有：%s）" % (model, "、".join(names[:8])))
+    elif p.get("models") and model not in p["models"]:
+        raise HTTPException(400, "%s 没有模型 %s（它有：%s）" % (p.get("name") or pid, model, "、".join(p["models"][:8])))
+
+    cfg["active_provider"] = pid
+    p["active_model"] = model
+    save_cfg(cfg)
 
     key = bot_model_key()
     edit_env_line(BOT_ENV, key, model)
@@ -662,11 +687,9 @@ async def set_bot_model(body: dict, authorization: str | None = Header(None)):
     Path(tmp).write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, BOT_SETTINGS)
 
-    log("切模型 -> %s（%s + settings.json），重启 bot" % (model, key))
-    res = await restart_bot()
-    if not res.get("running"):
-        raise HTTPException(400, "配置已改，但 bot 没起来，去看 logs\\supervisor.log")
-    return ok({"model": model, "key": key, "restarted": True})
+    log("切模型 -> %s / %s（不重启，下一条消息生效）" % (pid, model))
+    return ok({"provider": pid, "name": p.get("name"), "model": model,
+               "vision": bool(p.get("vision")), "key": key, "restarted": False})
 
 
 @app.post("/api/bot/restart")
