@@ -6,6 +6,9 @@ Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制�
 
 当前版本：**0.2.0 (2)**
 
+仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
+下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
+
 ![状态页](screenshots/01-status.png)
 
 ---
