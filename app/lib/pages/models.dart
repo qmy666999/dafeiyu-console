@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../api/console.dart';
 import '../app_state.dart';
 import '../widgets/ui.dart';
+import 'providers.dart';
 
 /// 模型页：看有哪些模型、切换大肥鱼用的模型、下载新模型、删除旧模型。
 class ModelsPage extends StatefulWidget {
@@ -17,7 +18,7 @@ class ModelsPage extends StatefulWidget {
   State<ModelsPage> createState() => _ModelsPageState();
 }
 
-class _ModelsPageState extends State<ModelsPage> {
+class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateMixin {
   List<ModelInfo> _models = const <ModelInfo>[];
   String? _current;
   String? _error;
@@ -28,10 +29,26 @@ class _ModelsPageState extends State<ModelsPage> {
   String? _pullTarget;
   PullProgress? _progress;
 
+  /// 0 = 本机模型，1 = 供应商。
+  int _tab = 0;
+  late final TabController _tabs;
+  final GlobalKey<ProvidersViewState> _providersKey = GlobalKey<ProvidersViewState>();
+
   @override
   void initState() {
     super.initState();
+    _tabs = TabController(length: 2, vsync: this);
+    _tabs.addListener(() {
+      if (_tabs.indexIsChanging) return;
+      if (_tabs.index != _tab) setState(() => _tab = _tabs.index);
+    });
     _load();
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    super.dispose();
   }
 
   @override
@@ -88,6 +105,7 @@ class _ModelsPageState extends State<ModelsPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final onProviders = _tab == 1;
 
     return Scaffold(
       appBar: pageAppBar(
@@ -95,61 +113,104 @@ class _ModelsPageState extends State<ModelsPage> {
         '模型',
         actions: <Widget>[
           IconButton(
-            onPressed: _busy ? null : () => _load(),
+            onPressed: _busy
+                ? null
+                : () {
+                    if (onProviders) {
+                      _providersKey.currentState?.reload();
+                    } else {
+                      _load();
+                    }
+                  },
             tooltip: '刷新',
-            icon: _loading
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh_rounded),
+            icon: onProviders
+                ? const Icon(Icons.refresh_rounded)
+                : _loading
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh_rounded),
           ),
           IconButton(
-            onPressed: _busy ? null : _openPullSheet,
-            tooltip: '下载模型',
+            onPressed: _busy
+                ? null
+                : () {
+                    if (onProviders) {
+                      _providersKey.currentState?.openAdd();
+                    } else {
+                      _openPullSheet();
+                    }
+                  },
+            tooltip: onProviders ? '新增供应商' : '下载模型',
             icon: const Icon(Icons.add_rounded),
           ),
         ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: () => _load(silent: true),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-          children: <Widget>[
-            if (_error != null) ErrorCard(message: _error!, onRetry: () => _load()),
-            if (_pulling) ...<Widget>[
-              _progressCard(theme),
-              const SizedBox(height: 8),
-            ],
-            SectionLabel(
-              '大肥鱼正在用',
-              trailing: _current == null
-                  ? null
-                  : Text(
-                      '共 ${_models.length} 个模型',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-            ),
-            _currentCard(theme),
-            const SizedBox(height: 20),
-            const SectionLabel('已下载'),
-            _listCard(theme),
-            const SizedBox(height: 14),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Text(
-                _pulling
-                    ? '下载中，其他操作先等一下。' //
-                    : '点模型切换 · 左滑删除 · 右上角 ＋ 下载新的',
-                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-              ),
-            ),
+        bottom: TabBar(
+          controller: _tabs,
+          labelColor: scheme.primary,
+          unselectedLabelColor: scheme.onSurfaceVariant,
+          indicatorColor: scheme.primary,
+          tabs: const <Widget>[
+            Tab(text: '本机模型'),
+            Tab(text: '供应商'),
           ],
         ),
+      ),
+      body: TabBarView(
+        controller: _tabs,
+        children: <Widget>[
+          _localTab(theme),
+          ProvidersView(
+            key: _providersKey,
+            app: widget.app,
+            active: widget.active && onProviders,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _localTab(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return RefreshIndicator(
+      onRefresh: () => _load(silent: true),
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        children: <Widget>[
+          if (_error != null) ErrorCard(message: _error!, onRetry: () => _load()),
+          if (_pulling) ...<Widget>[
+            _progressCard(theme),
+            const SizedBox(height: 8),
+          ],
+          SectionLabel(
+            '大肥鱼正在用',
+            trailing: _current == null
+                ? null
+                : Text(
+                    '共 ${_models.length} 个模型',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+          ),
+          _currentCard(theme),
+          const SizedBox(height: 20),
+          const SectionLabel('已下载'),
+          _listCard(theme),
+          const SizedBox(height: 14),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              _pulling
+                  ? '下载中，其他操作先等一下。' //
+                  : '点模型切换 · 左滑删除 · 右上角 ＋ 下载新的',
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ],
       ),
     );
   }

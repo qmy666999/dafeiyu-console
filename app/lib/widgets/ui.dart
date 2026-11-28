@@ -126,11 +126,21 @@ class BlockingDialog extends StatelessWidget {
   }
 }
 
+/// 弹出不可关闭的“处理中”弹窗；调用方负责 pop。
+void showBlocking(BuildContext context, String text) {
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => BlockingDialog(text: text),
+  );
+}
+
 /// 统一的页面标题栏。
 PreferredSizeWidget pageAppBar(
   BuildContext context,
   String title, {
   List<Widget>? actions,
+  PreferredSizeWidget? bottom,
 }) {
   final scheme = Theme.of(context).colorScheme;
   return AppBar(
@@ -146,6 +156,7 @@ PreferredSizeWidget pageAppBar(
     surfaceTintColor: Colors.transparent,
     scrolledUnderElevation: 2,
     actions: actions,
+    bottom: bottom,
   );
 }
 

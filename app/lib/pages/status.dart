@@ -196,6 +196,11 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   Widget _servicesCard(AppStatus? status) {
     final scheme = Theme.of(context).colorScheme;
     final botModel = _bot?.model;
+    final providerName = status?.modelProviderName ?? _bot?.providerName ?? '本机 Ollama';
+    final modelName = status?.modelName ?? botModel;
+    final kind = status?.modelKind ?? _bot?.providerKind ?? '本机';
+    final isCloud = kind == '云端';
+    final vision = status?.modelVision ?? _bot?.vision;
     final rows = <_ServiceRow>[
       _ServiceRow(
         key: 'synapse',
@@ -228,19 +233,20 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
             : (status.asrUp ? '正常 · 端口 9100' : '不可用 · 端口 9100'),
       ),
       _ServiceRow(
-        key: 'ollama',
-        name: 'Ollama',
+        key: 'model',
+        name: '模型',
         icon: Icons.memory_rounded,
-        up: status?.ollamaUp,
+        up: status == null ? null : (isCloud ? status.botUp : status.ollamaUp),
         detail: status == null
             ? '状态未知'
-            : (!status.ollamaUp
-                ? '不可用 · 端口 11434'
-                : (botModel != null
-                    ? '正常 · 大肥鱼在用 $botModel'
-                    : (status.loadedModel != null
-                        ? '正常 · 已加载 ${status.loadedModel}'
-                        : '正常 · 还没加载模型'))),
+            : (!isCloud && !status.ollamaUp
+                ? '没在运行 · 端口 11434'
+                : <String>[
+                    providerName,
+                    modelName ?? '还没选模型',
+                    kind,
+                    if (vision != null) (vision ? '支持看图' : '不支持看图'),
+                  ].join(' · ')),
       ),
     ];
 
@@ -350,6 +356,11 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     final scheme = theme.colorScheme;
     final status = _status;
     final ok = row.up == true && !row.warn;
+    final providerName = status?.modelProviderName ?? _bot?.providerName ?? '本机 Ollama';
+    final modelName = status?.modelName ?? _bot?.model;
+    final kind = status?.modelKind ?? _bot?.providerKind ?? '本机';
+    final vision = status?.modelVision ?? _bot?.vision;
+    final isCloud = kind == '云端';
 
     showModalBottomSheet<void>(
       context: context,
@@ -411,12 +422,15 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                       label: const Text('重启大肥鱼'),
                     ),
                   ),
-                ] else if (row.key == 'ollama' && status != null) ...<Widget>[
-                  _SheetRow(label: '当前加载', value: status.loadedModel ?? '没有加载模型'),
-                  _SheetRow(label: '大肥鱼在用', value: _bot?.model ?? '未知'),
+                ] else if (row.key == 'model' && status != null) ...<Widget>[
+                  _SheetRow(label: '供应商', value: providerName),
+                  _SheetRow(label: '模型', value: modelName ?? '还没选模型'),
+                  _SheetRow(label: '位置', value: kind),
+                  _SheetRow(label: '看图', value: vision == null ? '未知' : (vision ? '支持' : '不支持')),
+                  if (!isCloud) _SheetRow(label: '本机已加载', value: status.loadedModel ?? '没有加载模型'),
                   const SizedBox(height: 16),
                   Text(
-                    '要在手机上下载或删除模型，去「模型」页。',
+                    '换供应商、加 Key、下载模型都在「模型 → 供应商 / 本机模型」里。',
                     style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ] else ...<Widget>[

@@ -4,7 +4,7 @@
 
 Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制台后端。
 
-当前版本：**0.2.0 (2)**
+当前版本：**0.3.0 (3)**
 
 仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
 下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
@@ -20,15 +20,18 @@ dafeiyu-console/
 ├── app/                 Flutter 工程（Android + Web，Web 只用来截图）
 │   ├── lib/
 │   │   ├── api/         console.dart（后端客户端）、types.dart（数据模型）
-│   │   ├── pages/       status / models / settings / appearance / home
+│   │   ├── pages/       status / models / providers / settings / appearance / home
 │   │   ├── widgets/     ui.dart（胶囊提示、确认框、错误卡）
 │   │   ├── app_state.dart      服务器地址 + Token
 │   │   ├── appearance.dart     明暗模式、主题色
 │   │   └── main.dart
-│   ├── test/            6 条测试
+│   ├── test/            8 条测试
 │   └── pubspec.yaml
 ├── backend/
 │   ├── console.py       控制台后端（FastAPI，默认 0.0.0.0:9200）
+│   ├── providers.py     供应商配置 + OpenAI 兼容客户端
+│   ├── bot.py           大肥鱼机器人（按供应商配置说话）
+│   ├── restart-console.ps1
 │   ├── requirements.txt
 │   └── .env.example     只有占位符
 ├── docs/                任务书、交付说明、补充需求
@@ -97,12 +100,37 @@ curl -H "Authorization: Bearer wrong" http://127.0.0.1:9200/api/status   # 401
 
 ## 三个页面
 
-- **状态**：Synapse / 大肥鱼 / 语音服务 / Ollama 四行状态，磁盘、CPU、内存、已运行时间；
+- **状态**：Synapse / 大肥鱼 / 语音服务 / 模型 四行状态，磁盘、CPU、内存、已运行时间；
   下拉刷新，前台每 30 秒自动刷一次，切后台就停；异常的一行用 `colorScheme.error` 标出来；
   点任意一行看详情；底部「重启大肥鱼」（二次确认）和「更多」。
-- **模型**：列出 Ollama 已下载的模型和大小，当前那个带「在用」；点别的模型 → 确认 → 切换（会重启大肥鱼）；
-  右上角 `＋` 输入模型名下载，进度条实时走，下载期间其他操作先停；左滑删模型（两道确认）。
+  第四行显示当前用的是哪家供应商、哪个模型、本机还是云端、支不支持看图。
+- **模型**：两个 Tab。
+  - 「本机模型」：列出 Ollama 已下载的模型和大小，当前那个带「在用」；点别的模型 → 确认 → 切换（会重启大肥鱼）；
+    右上角 `＋` 输入模型名下载，进度条实时走，下载期间其他操作先停；左滑删模型（两道确认）。
+  - 「供应商」：列出所有供应商，在用那家打勾；点一家展开模型列表，点模型即切换；
+    长按可编辑 / 删除（当前在用的不给删）。右上角 `＋` 打开新增页。
 - **设置**：外观、服务器地址、Token、关于，都是二级页。
+
+## 供应商
+
+模型不再只有本机 Ollama 一家。任何兼容 OpenAI `/v1/chat/completions` 的服务都能挂上去：
+
+| 快速添加 | 接口地址 | 默认模型 |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| Kimi | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
+| 智谱 | `https://open.bigmodel.cn/api/paas/v4` | `glm-4-flash` |
+| 硅基流动 | `https://api.siliconflow.cn/v1` | `Qwen/Qwen2.5-7B-Instruct` |
+| 本机 Ollama | `http://192.168.31.154:11434/v1` | `qwen3:14b` |
+
+新增页能「拉取列表」把对方的模型拉回来，能勾「这个模型支持看图」（云端多数不支持，默认不勾），
+能「测试连接」——成功会告诉你往返多少毫秒、它回了什么；失败会显示对方原话，例如
+`DeepSeek 返回 401 鉴权失败：API key 不对或过期了。（对方说：Authentication Fails…）`。
+
+配置存在服务器上的 `C:\matrix-ai\providers.json`（**不提交**，已在 `.gitignore` 里）。
+API Key 只在后端落地，接口只回 `sk-xxxx****`。
+云端供应商不勾看图时，发图会直接回「我现在用的这个模型看不了图，换回本地的就能看。」
 
 ## 外观
 

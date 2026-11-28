@@ -6,6 +6,10 @@
 *.keystore
 key.properties
 
+# 供应商配置里有各家的 API Key，只留在服务器上
+providers.json
+backend/providers.json
+
 # ---- Flutter / Dart ----
 .dart_tool/
 .flutter-plugins

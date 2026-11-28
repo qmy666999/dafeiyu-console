@@ -23,6 +23,7 @@ import shutil
 import socket
 import string
 import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -40,9 +41,15 @@ HS_YAML = BASE / "synapse-data" / "homeserver.yaml"
 LOGDIR = BASE / "logs"
 CONSOLE_LOG = LOGDIR / "console.log"
 
+VERSION = "0.3.0"
+
 OLLAMA = "http://127.0.0.1:11434"
 SYNAPSE = "http://127.0.0.1:8008"
 ASR = "http://127.0.0.1:9100"
+
+# bot 目录里放着 providers.py（机器人也用同一份），直接复用，避免两套读配置逻辑
+sys.path.insert(0, str(BASE / "bot"))
+import providers as prov  # noqa: E402
 
 PY_SYNAPSE = str(BASE / "synapse-venv" / "Scripts" / "python.exe")
 PY_BOT_VENV = str(BASE / "bot-venv" / "Scripts" / "python.exe")
@@ -224,7 +231,8 @@ async def restart_synapse() -> bool:
 # ---------------------------------------------------------------- 健康
 @app.get("/api/ping")
 async def ping():
-    return {"ok": True, "data": {"pong": True, "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}}
+    return {"ok": True, "data": {"pong": True, "version": VERSION,
+                                 "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}}
 
 
 @app.get("/api/status")
@@ -254,11 +262,21 @@ async def status(authorization: str | None = Header(None)):
         except Exception:  # noqa: BLE001
             beat = None
 
+    cfg = load_cfg()
+    active = prov.active(cfg) or {}
     return ok({
         "synapse": {"up": port_up(8008)},
         "bot": {"up": bot_running(), "heartbeatAge": beat},
         "asr": {"up": port_up(9100)},
         "ollama": {"up": port_up(11434), "loaded": loaded},
+        "model": {
+            "provider": active.get("id") or "",
+            "providerName": active.get("name") or "未配置",
+            "model": prov.model_of(active) if active else "",
+            "kind": provider_kind(active) if active else "",
+            "vision": bool(active.get("vision")),
+            "enabled": bool(active.get("enabled", True)),
+        },
         "mediaProxy": {"up": port_up(8010)},
         "diskFree": "%.1f GB" % (du.free / 1024 ** 3),
         "diskTotal": "%.1f GB" % (du.total / 1024 ** 3),
@@ -337,6 +355,246 @@ async def delete_model(name: str, authorization: str | None = Header(None)):
     return ok({"deleted": name})
 
 
+# ---------------------------------------------------------------- 供应商
+def provider_kind(p: dict) -> str:
+    url = (p or {}).get("base_url") or ""
+    return "本机" if ("127.0.0.1" in url or "localhost" in url or "192.168." in url) else "云端"
+
+
+def provider_view(p: dict, active_id: str) -> dict:
+    """对外视图：key 只给前 6 后 4，任何时候都不返回完整 key。"""
+    key = p.get("api_key") or ""
+    return {
+        "id": p.get("id"),
+        "name": p.get("name") or p.get("id"),
+        "baseUrl": p.get("base_url") or "",
+        "kind": provider_kind(p),
+        "models": list(p.get("models") or []),
+        "activeModel": prov.model_of(p),
+        "vision": bool(p.get("vision")),
+        "visionModel": p.get("vision_model") or "",
+        "enabled": bool(p.get("enabled", True)),
+        "hasKey": bool(key),
+        "keyMasked": prov.mask_key(key) if key else "",
+        "active": p.get("id") == active_id,
+    }
+
+
+def load_cfg() -> dict:
+    cfg = prov.load()
+    if not isinstance(cfg.get("providers"), list):
+        cfg["providers"] = []
+    return cfg
+
+
+def save_cfg(cfg: dict) -> None:
+    prov.save(cfg)
+
+
+def norm_base_url(url: str) -> str:
+    """结尾去掉 /，并把误填的 /chat/completions 砍掉。"""
+    u = (url or "").strip().rstrip("/")
+    for tail in ("/chat/completions", "/models"):
+        if u.endswith(tail):
+            u = u[: -len(tail)]
+    return u
+
+
+def slugify(name: str) -> str:
+    s = (name or "").strip().lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s[:24] or "provider"
+
+
+def provider_conflict(cfg: dict, pid: str) -> dict:
+    p = prov.find(cfg, pid)
+    if p is None:
+        raise HTTPException(404, "没有这个供应商：%s" % pid)
+    return p
+
+
+@app.get("/api/providers")
+async def list_providers(authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = load_cfg()
+    active_id = cfg.get("active_provider") or ""
+    active = prov.active(cfg) or {}
+    return ok({
+        "active": active_id,
+        "activeName": active.get("name") or "",
+        "activeModel": prov.model_of(active) if active else "",
+        "file": str(prov.PROVIDERS_FILE),
+        "providers": [provider_view(p, active_id) for p in cfg.get("providers") or []],
+    })
+
+
+@app.post("/api/providers")
+async def add_provider(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    body = body or {}
+    name = (body.get("name") or "").strip()
+    url = norm_base_url(body.get("baseUrl") or body.get("base_url") or "")
+    if not name:
+        raise HTTPException(400, "缺少 name")
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(400, "接口地址要以 http:// 或 https:// 开头")
+    if not (url.endswith("/v1") or url.endswith("/v4") or "/compatible-mode" in url
+            or url.endswith("/paas/v4")):
+        # 不硬拦，只提示：很多兼容地址本来就以 /v1 结尾
+        log("提示：供应商 %s 的地址 %s 不是常见的 /v1 结尾" % (name, url))
+
+    cfg = load_cfg()
+    pid = (body.get("id") or "").strip() or slugify(name)
+    if prov.find(cfg, pid) is not None:
+        base, n = pid, 2
+        while prov.find(cfg, "%s-%d" % (base, n)) is not None:
+            n += 1
+        pid = "%s-%d" % (base, n)
+
+    models = [str(m).strip() for m in (body.get("models") or []) if str(m).strip()]
+    p = {
+        "id": pid,
+        "name": name,
+        "base_url": url,
+        "api_key": (body.get("apiKey") or body.get("api_key") or "").strip(),
+        "models": models,
+        "active_model": (body.get("activeModel") or body.get("active_model") or
+                         (models[0] if models else "")),
+        "vision": bool(body.get("vision")),
+        "vision_model": (body.get("visionModel") or body.get("vision_model") or "").strip(),
+        "enabled": bool(body.get("enabled", True)),
+    }
+    cfg["providers"].append(p)
+    if not cfg.get("active_provider"):
+        cfg["active_provider"] = pid
+    save_cfg(cfg)
+    log("新增供应商 %s（%s，%s）" % (pid, name, url))
+    return ok(provider_view(p, cfg.get("active_provider") or ""))
+
+
+@app.patch("/api/providers/{pid}")
+async def edit_provider(pid: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    body = body or {}
+    cfg = load_cfg()
+    p = provider_conflict(cfg, pid)
+
+    if body.get("name"):
+        p["name"] = str(body["name"]).strip()
+    url = body.get("baseUrl") or body.get("base_url")
+    if url:
+        u = norm_base_url(str(url))
+        if not u.startswith(("http://", "https://")):
+            raise HTTPException(400, "接口地址要以 http:// 或 https:// 开头")
+        p["base_url"] = u
+    # 空 key 表示「不变」；显式 null/"" 也一样，只有非空才覆盖
+    key = body.get("apiKey") or body.get("api_key")
+    if key:
+        p["api_key"] = str(key).strip()
+    if body.get("models") is not None:
+        p["models"] = [str(m).strip() for m in body["models"] if str(m).strip()]
+    am = body.get("activeModel") or body.get("active_model")
+    if am:
+        p["active_model"] = str(am).strip()
+    if body.get("vision") is not None:
+        p["vision"] = bool(body["vision"])
+    if body.get("visionModel") is not None or body.get("vision_model") is not None:
+        p["vision_model"] = str(body.get("visionModel") or body.get("vision_model") or "").strip()
+    if body.get("enabled") is not None:
+        p["enabled"] = bool(body["enabled"])
+
+    save_cfg(cfg)
+    log("修改供应商 %s" % pid)
+    return ok(provider_view(p, cfg.get("active_provider") or ""))
+
+
+@app.delete("/api/providers/{pid}")
+async def delete_provider(pid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = load_cfg()
+    provider_conflict(cfg, pid)
+    if pid == (cfg.get("active_provider") or ""):
+        raise HTTPException(400, "这是当前在用的供应商，先把大肥鱼切到别的再删")
+    if len(cfg.get("providers") or []) <= 1:
+        raise HTTPException(400, "至少要留一个供应商")
+    cfg["providers"] = [x for x in cfg["providers"] if x.get("id") != pid]
+    save_cfg(cfg)
+    log("删除供应商 %s" % pid)
+    return ok({"deleted": pid})
+
+
+@app.post("/api/providers/{pid}/test")
+async def test_provider(pid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = load_cfg()
+    p = provider_conflict(cfg, pid)
+    try:
+        info = await prov.test(p)
+    except prov.ProviderError as exc:
+        log("供应商 %s 测试失败：%s" % (pid, exc))
+        # 供应商自己的 401/429 不是控制台 Token 的问题，统一用 400 回，
+        # 具体状态码和对方原话都在 message 里，App 才不会再误报“Token 无效”。
+        raise HTTPException(400, str(exc)) from exc
+    log("供应商 %s 测试成功：%s ms" % (pid, info.get("latency_ms")))
+    return ok(info)
+
+
+@app.get("/api/providers/{pid}/models")
+async def provider_models(pid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = load_cfg()
+    p = provider_conflict(cfg, pid)
+    names = await prov.list_models(p)
+    if names:
+        # 拉到了就顺手记进配置，机器人那边也能直接用
+        p["models"] = names
+        if not prov.model_of(p):
+            p["active_model"] = names[0]
+        save_cfg(cfg)
+    return ok({"models": names, "source": "remote" if names else "none"})
+
+
+@app.post("/api/bot/provider")
+async def set_bot_provider(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    body = body or {}
+    pid = (body.get("provider") or "").strip()
+    if not pid:
+        raise HTTPException(400, "缺少 provider")
+    cfg = load_cfg()
+    p = provider_conflict(cfg, pid)
+    if not p.get("enabled", True):
+        raise HTTPException(400, "供应商 %s 已停用，先启用再切" % pid)
+
+    model = (body.get("model") or prov.model_of(p) or "").strip()
+    if not model:
+        raise HTTPException(400, "这个供应商还没有模型，先选一个或拉一下列表")
+
+    cfg["active_provider"] = pid
+    p["active_model"] = model
+    save_cfg(cfg)
+
+    # settings.json 的 model 会热覆盖 env，bot.env / settings.json 一起改，两边才一致
+    edit_env_line(BOT_ENV, bot_model_key(), model)
+    settings = {}
+    if BOT_SETTINGS.exists():
+        try:
+            settings = json.loads(BOT_SETTINGS.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            settings = {}
+    settings["model"] = model
+    tmp = str(BOT_SETTINGS) + ".tmp"
+    Path(tmp).write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, BOT_SETTINGS)
+
+    log("切供应商 -> %s / %s，重启 bot" % (pid, model))
+    res = await restart_bot()
+    if not res.get("running"):
+        raise HTTPException(400, "配置已改，但 bot 没起来，去看 logs\\supervisor.log")
+    return ok({"provider": pid, "name": p.get("name"), "model": model,
+               "vision": bool(p.get("vision")), "restarted": True})
+
+
 # ---------------------------------------------------------------- 大肥鱼
 def bot_model_key() -> str:
     env = env_of(BOT_ENV)
@@ -357,8 +615,14 @@ async def bot_info(authorization: str | None = Header(None)):
         except Exception:  # noqa: BLE001
             settings = {}
     key = bot_model_key()
+    cfg = load_cfg()
+    active = prov.active(cfg) or {}
     return ok({
-        "model": settings.get("model") or env.get(key, "未知"),
+        "model": settings.get("model") or env.get(key, prov.model_of(active) or "未知"),
+        "provider": active.get("id") or "",
+        "providerName": active.get("name") or "未配置",
+        "providerKind": provider_kind(active) if active else "",
+        "vision": bool(active.get("vision")),
         "persona": env.get("BOT_DISPLAY_NAME") or "大肥鱼",
         "personaFile": str(BASE / "bot" / "feiyu_persona.py"),
         "running": bot_running(),

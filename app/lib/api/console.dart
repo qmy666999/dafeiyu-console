@@ -100,6 +100,122 @@ class ApiClient {
     }
   }
 
+  // ---------------- 模型供应商 ----------------
+
+  /// 全部供应商。api_key 一律是后端脱敏后的值。
+  Future<List<ProviderInfo>> providers() async {
+    final body = await _get('/api/providers', readTimeout);
+    final data = body['data'];
+    if (data is! Map<String, dynamic>) {
+      throw ApiException('服务器返回的供应商列表格式不对');
+    }
+    final list = data['providers'];
+    if (list is! List) {
+      throw ApiException('服务器返回的供应商列表格式不对');
+    }
+    return <ProviderInfo>[
+      for (final item in list)
+        if (item is Map<String, dynamic>) ProviderInfo.fromJson(item),
+    ];
+  }
+
+  /// 新增供应商。[apiKey] 只在这一刻发给后端，App 不落地保存。
+  Future<ProviderInfo> addProvider({
+    required String name,
+    required String baseUrl,
+    required String apiKey,
+    required List<String> models,
+    required String activeModel,
+    required bool vision,
+    String visionModel = '',
+  }) async {
+    final body = await _post(
+      '/api/providers',
+      <String, dynamic>{
+        'name': name,
+        'baseUrl': baseUrl,
+        'apiKey': apiKey,
+        'models': models,
+        'activeModel': activeModel,
+        'vision': vision,
+        if (visionModel.isNotEmpty) 'visionModel': visionModel,
+      },
+      readTimeout,
+    );
+    return ProviderInfo.fromJson(_dataMap(body));
+  }
+
+  /// 改已有供应商：id 不能改；[apiKey] 传空表示“不变”。
+  Future<ProviderInfo> updateProvider(
+    String id, {
+    String? name,
+    String? baseUrl,
+    String? apiKey,
+    List<String>? models,
+    String? activeModel,
+    bool? vision,
+    String? visionModel,
+  }) async {
+    final payload = <String, dynamic>{
+      'name': ?name,
+      'baseUrl': ?baseUrl,
+      if (apiKey != null && apiKey.isNotEmpty) 'apiKey': apiKey,
+      'models': ?models,
+      'activeModel': ?activeModel,
+      'vision': ?vision,
+      'visionModel': ?visionModel,
+    };
+    final body = await _patch('/api/providers/${Uri.encodeComponent(id)}', payload, readTimeout);
+    return ProviderInfo.fromJson(_dataMap(body));
+  }
+
+  Future<void> deleteProvider(String id) async {
+    final uri = _uri('/api/providers/${Uri.encodeComponent(id)}');
+    try {
+      final response = await _client.delete(uri, headers: _headers).timeout(readTimeout);
+      _decode(response, uri);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      debugPrint('DELETE $uri 失败: $e');
+      throw ApiException(describeNetworkError(e, uri));
+    }
+  }
+
+  /// 用该供应商发一次最小请求，拿回往返毫秒数和对方回的话。
+  Future<ProviderTestResult> testProvider(String id) async {
+    final body = await _post(
+      '/api/providers/${Uri.encodeComponent(id)}/test',
+      const <String, dynamic>{},
+      actionTimeout,
+    );
+    return ProviderTestResult.fromJson(_dataMap(body));
+  }
+
+  /// 拉对方的 `/v1/models`；拉不到后端返回空数组（不报错）。
+  Future<List<String>> providerModels(String id) async {
+    final body = await _get('/api/providers/${Uri.encodeComponent(id)}/models', actionTimeout);
+    final data = body['data'];
+    final list = data is Map<String, dynamic> ? data['models'] : null;
+    if (list is! List) return <String>[];
+    return <String>[
+      for (final item in list)
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+    ];
+  }
+
+  /// 把大肥鱼切到某家供应商的某个模型；会重启 bot，最长等 120 秒。
+  Future<void> switchProvider(String providerId, {String? model}) async {
+    await _post(
+      '/api/bot/provider',
+      <String, dynamic>{
+        'provider': providerId,
+        if (model != null && model.isNotEmpty) 'model': model,
+      },
+      actionTimeout,
+    );
+  }
+
   /// 下载模型：后端返回 SSE，每行 `data: {...}`，最后一条是 {"status":"done"}。
   Stream<PullProgress> pullModel(String model) async* {
     final uri = _uri('/api/models/pull');
@@ -204,8 +320,33 @@ class ApiClient {
     }
   }
 
-  Map<String, dynamic> _decode(http.Response response, Uri uri) {
-    String text;
+  Future<Map<String, dynamic>> _patch(
+    String path,
+    Map<String, dynamic> payload,
+    Duration timeout,
+  ) async {
+    final uri = _uri(path);
+    try {
+      final response = await _client
+          .patch(
+            uri,
+            headers: <String, String>{
+              ..._headers,
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(timeout);
+      return _decode(response, uri);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      debugPrint('PATCH $uri 失败: $e');
+      throw ApiException(describeNetworkError(e, uri));
+    }
+  }
+
+  Map<String, dynamic> _decode(http.Response response, Uri uri) {    String text;
     try {
       text = utf8.decode(response.bodyBytes);
     } catch (e) {

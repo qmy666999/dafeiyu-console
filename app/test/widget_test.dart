@@ -14,15 +14,15 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '大肥鱼控制台',
       packageName: 'chat.dafeiyu.console',
-      version: '0.2.0',
-      buildNumber: '2',
+      version: '0.3.0',
+      buildNumber: '3',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final app = AppState();
     await app.load();
-    expect(app.appVersion, '0.2.0 (2)');
-    expect(app.appVersionLabel, '0.2.0 (2)');
+    expect(app.appVersion, '0.3.0 (3)');
+    expect(app.appVersionLabel, '0.3.0 (3)');
   });
 
   test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {
@@ -60,6 +60,51 @@ void main() {
     expect(again.seedSource, SeedSource.custom);
     expect(again.seed.toARGB32(), 0xFF43A047);
     expect(again.materialThemeMode, ThemeMode.light);
+  });
+
+  test('供应商列表：脱敏 key、云端/本机判定、副标题拼装', () {
+    final provider = ProviderInfo.fromJson(<String, dynamic>{
+      'id': 'deepseek',
+      'name': 'DeepSeek',
+      'baseUrl': 'https://api.deepseek.com/v1',
+      'kind': '云端',
+      'models': <String>['deepseek-chat', 'deepseek-reasoner'],
+      'activeModel': 'deepseek-chat',
+      'vision': false,
+      'visionModel': '',
+      'enabled': true,
+      'hasKey': true,
+      'keyMasked': 'sk-a1b2****5678',
+      'active': false,
+    });
+    expect(provider.isLocal, isFalse);
+    expect(provider.keyMasked, 'sk-a1b2****5678');
+    expect(provider.summary, 'deepseek-chat · 云端 · 不支持看图');
+    expect(provider.modelLabel, 'deepseek-chat');
+  });
+
+  test('状态里的供应商字段能解析，缺字段时不为 null 崩掉', () {
+    final status = AppStatus.fromJson(<String, dynamic>{
+      'synapse': <String, dynamic>{'up': true},
+      'bot': <String, dynamic>{'up': true},
+      'asr': <String, dynamic>{'up': true},
+      'ollama': <String, dynamic>{'up': true},
+      'mediaProxy': <String, dynamic>{'up': true},
+      'model': <String, dynamic>{
+        'provider': 'local-ollama',
+        'providerName': '本机 Ollama',
+        'model': 'qwen3:14b',
+        'kind': '本机',
+        'vision': true,
+      },
+    });
+    expect(status.modelProviderName, '本机 Ollama');
+    expect(status.modelName, 'qwen3:14b');
+    expect(status.modelKind, '本机');
+    expect(status.modelVision, isTrue);
+
+    final legacy = AppStatus.fromJson(<String, dynamic>{'synapse': <String, dynamic>{'up': true}});
+    expect(legacy.modelProviderName, isNull);
   });
 
   testWidgets('启动先出界面，不等网络', (tester) async {
