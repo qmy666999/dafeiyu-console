@@ -1,0 +1,261 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+const Duration kToastDuration = Duration(milliseconds: 2400);
+
+/// 胶囊形状的轻提示，替代 SnackBar。
+void showCapsuleToast(BuildContext context, String message, {bool isError = false}) {
+  final overlay = Overlay.of(context, rootOverlay: true);
+  final scheme = Theme.of(context).colorScheme;
+  late final OverlayEntry entry;
+
+  entry = OverlayEntry(
+    builder: (ctx) {
+      final media = MediaQuery.of(ctx);
+      return Positioned(
+        left: 20,
+        right: 20,
+        bottom: media.padding.bottom + 96,
+        child: IgnorePointer(
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 220),
+              builder: (context, value, child) => Opacity(
+                opacity: value,
+                child: Transform.translate(
+                  offset: Offset(0, (1 - value) * 12),
+                  child: child,
+                ),
+              ),
+              child: Material(
+                color: isError ? scheme.error : scheme.inverseSurface,
+                elevation: 6,
+                borderRadius: BorderRadius.circular(999),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  child: Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: isError ? scheme.onError : scheme.onInverseSurface,
+                      fontSize: 14,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  overlay.insert(entry);
+  Timer(kToastDuration, () {
+    if (entry.mounted) entry.remove();
+  });
+}
+
+/// 统一二次确认弹窗。
+Future<bool> confirmAction(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String cancelText = '取消',
+  String confirmText = '确定',
+  bool destructive = false,
+}) async {
+  final scheme = Theme.of(context).colorScheme;
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      icon: Icon(
+        destructive ? Icons.warning_amber_rounded : Icons.help_outline,
+        color: destructive ? scheme.error : scheme.primary,
+      ),
+      title: Text(title),
+      content: Text(message),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: Text(cancelText),
+        ),
+        FilledButton(
+          style: destructive
+              ? FilledButton.styleFrom(
+                  backgroundColor: scheme.error,
+                  foregroundColor: scheme.onError,
+                )
+              : null,
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: Text(confirmText),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
+}
+
+/// 不可关闭的“处理中”弹窗（重启 / 切换模型时用）。
+class BlockingDialog extends StatelessWidget {
+  const BlockingDialog({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        content: Row(
+          children: <Widget>[
+            const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(strokeWidth: 2.5),
+            ),
+            const SizedBox(width: 18),
+            Expanded(child: Text(text)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 统一的页面标题栏。
+PreferredSizeWidget pageAppBar(
+  BuildContext context,
+  String title, {
+  List<Widget>? actions,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  return AppBar(
+    title: Text(
+      title,
+      style: TextStyle(
+        fontSize: 22,
+        fontWeight: FontWeight.w600,
+        color: scheme.onSurface,
+      ),
+    ),
+    backgroundColor: scheme.surface,
+    surfaceTintColor: Colors.transparent,
+    scrolledUnderElevation: 2,
+    actions: actions,
+  );
+}
+
+/// 小标题，给分区增加层次。
+class SectionLabel extends StatelessWidget {
+  const SectionLabel(this.text, {super.key, this.trailing});
+
+  final String text;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
+      child: Row(
+        children: <Widget>[
+          Text(
+            text,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.primary,
+              letterSpacing: 0.6,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const Spacer(),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// 连接失败时顶部展示的卡片，带“重试”。
+class ErrorCard extends StatelessWidget {
+  const ErrorCard({super.key, required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Card.filled(
+      clipBehavior: Clip.antiAlias,
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        color: scheme.errorContainer,
+        padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(Icons.cloud_off_rounded, color: scheme.onErrorContainer),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '连不上服务器',
+                    style: textTheme.titleSmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    message,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(foregroundColor: scheme.onErrorContainer),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 空数据时的占位卡片。
+class EmptyCard extends StatelessWidget {
+  const EmptyCard({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.inbox_outlined, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(child: Text(text)),
+          ],
+        ),
+      ),
+    );
+  }
+}

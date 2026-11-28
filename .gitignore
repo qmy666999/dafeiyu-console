@@ -1,0 +1,36 @@
+# ---- 密钥与签名，永远不要提交 ----
+.env
+*.env
+!.env.example
+*.jks
+*.keystore
+key.properties
+
+# ---- Flutter / Dart ----
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+*.iml
+.idea/
+.packages
+.pub-cache/
+.pub/
+coverage/
+app/android/local.properties
+app/android/.gradle/
+app/android/app/debug/
+app/android/app/profile/
+app/android/app/release/
+app/android/key.properties
+
+# ---- 截图工具的临时产物 ----
+screenshots/tmp/
+build/web/seed*.html
+.tmp_edge_profile*/
+
+# ---- 系统垃圾 ----
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log

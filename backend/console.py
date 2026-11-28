@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+大肥鱼控制台后端（给手机 App 用）
+监听 0.0.0.0:9200，只在局域网 / Tailscale 上用，绝对不要挂到公网 Funnel。
+
+启动：C:\\matrix-ai\\start-console.ps1（会先载入 C:\\matrix-ai\\.env）
+日志：C:\\matrix-ai\\logs\\console.log
+
+设计原则（和任务书一致）：
+  - 不动 Synapse / bot / Ollama / ASR 的现有配置，只做"读状态 + 改 .env / 重启进程"
+  - 统一响应 {"ok": true, "data": ...} / {"ok": false, "error": "人话"}
+  - 除 /api/ping 外全部要 Authorization: Bearer <CONSOLE_TOKEN>
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import string
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+import psutil
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+BASE = Path(r"C:\matrix-ai")
+ROOT_ENV = BASE / ".env"
+BOT_ENV = BASE / "bot" / "bot.env"
+BOT_SETTINGS = BASE / "bot" / "settings.json"
+HS_YAML = BASE / "synapse-data" / "homeserver.yaml"
+LOGDIR = BASE / "logs"
+CONSOLE_LOG = LOGDIR / "console.log"
+
+OLLAMA = "http://127.0.0.1:11434"
+SYNAPSE = "http://127.0.0.1:8008"
+ASR = "http://127.0.0.1:9100"
+
+PY_SYNAPSE = str(BASE / "synapse-venv" / "Scripts" / "python.exe")
+PY_BOT_VENV = str(BASE / "bot-venv" / "Scripts" / "python.exe")
+SYNAPSE_CMD = [PY_SYNAPSE, "-m", "synapse.app.homeserver", "-c", str(HS_YAML)]
+
+LOG_LOCK = asyncio.Lock()
+PULL_LOCK = asyncio.Lock()
+
+app = FastAPI(title="大肥鱼控制台后端", docs_url=None, redoc_url=None)
+
+
+# ---------------------------------------------------------------- 基础设施
+def log(msg: str) -> None:
+    LOGDIR.mkdir(parents=True, exist_ok=True)
+    line = "%s  %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
+    try:
+        with open(CONSOLE_LOG, "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+def env_of(path: Path) -> dict:
+    out = {}
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+def edit_env_line(path: Path, key: str, value: str) -> None:
+    """只改目标那一行，其它内容一个字都不动。"""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
+    found = False
+    for i, line in enumerate(lines):
+        if re.match(r"^\s*%s\s*=" % re.escape(key), line):
+            lines[i] = "%s=%s" % (key, value)
+            found = True
+            break
+    if not found:
+        lines.append("%s=%s" % (key, value))
+    tmp = str(path) + ".tmp"
+    Path(tmp).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def root_env(key: str) -> str:
+    return env_of(ROOT_ENV).get(key, "")
+
+
+def ok(data):
+    return {"ok": True, "data": data}
+
+
+def check_token(authorization: str | None) -> None:
+    want = root_env("CONSOLE_TOKEN") or os.environ.get("CONSOLE_TOKEN", "")
+    if not want:
+        raise HTTPException(500, "服务器没配 CONSOLE_TOKEN")
+    if authorization != "Bearer " + want:
+        raise HTTPException(401, "token 无效")
+
+
+def admin_headers() -> dict:
+    tok = root_env("SYNAPSE_ADMIN_TOKEN") or os.environ.get("SYNAPSE_ADMIN_TOKEN", "")
+    if not tok:
+        raise HTTPException(500, "服务器没配 SYNAPSE_ADMIN_TOKEN")
+    return {"Authorization": "Bearer " + tok}
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_req: Request, exc: HTTPException):
+    log("HTTP %s %s" % (exc.status_code, exc.detail))
+    return JSONResponse({"ok": False, "error": str(exc.detail)}, status_code=exc.status_code)
+
+
+@app.exception_handler(Exception)
+async def any_error(_req: Request, exc: Exception):
+    log("异常 %r" % (exc,))
+    return JSONResponse({"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}, status_code=500)
+
+
+def port_up(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def ps_count(pattern: str) -> int:
+    script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+        "Where-Object { $_.CommandLine -match '%s' } | Measure-Object | "
+        "Select-Object -ExpandProperty Count" % pattern
+    )
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                             capture_output=True, text=True, timeout=25)
+        return int((out.stdout or "0").strip() or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def kill_by_pattern(pattern: str) -> int:
+    script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+        "Where-Object { $_.CommandLine -match '%s' } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" % pattern
+    )
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                       capture_output=True, text=True, timeout=30)
+    except Exception:  # noqa: BLE001
+        return 0
+    return 1
+
+
+BOT_RE = r"bot\\bot\.py"
+SYNAPSE_RE = r"synapse\.app\.homeserver"
+
+
+def bot_running() -> bool:
+    return ps_count(BOT_RE) > 0
+
+
+def synapse_running() -> bool:
+    return port_up(8008)
+
+
+async def wait_port(port: int, seconds: float) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if port_up(port):
+            return True
+        await asyncio.sleep(1.0)
+    return port_up(port)
+
+
+# ---------------------------------------------------------------- 服务重启
+async def restart_bot() -> dict:
+    """杀掉 bot，交给 supervisor 拉起来（supervisor 每轮都重读 bot.env）。"""
+    before = ps_count(BOT_RE)
+    kill_by_pattern(BOT_RE)
+    log("restart bot: killed %s process(es)" % before)
+    for _ in range(40):
+        await asyncio.sleep(1.0)
+        if bot_running():
+            return {"running": True, "waited": True}
+    # supervisor 没在跑 → 兜底自己起
+    log("restart bot: supervisor 没拉起，自己起 start-bot.ps1")
+    subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                      "-File", str(BASE / "start-bot.ps1")],
+                     creationflags=subprocess.CREATE_NO_WINDOW,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(30):
+        await asyncio.sleep(1.0)
+        if bot_running():
+            return {"running": True, "waited": True}
+    return {"running": False, "waited": True}
+
+
+async def restart_synapse() -> bool:
+    kill_by_pattern(SYNAPSE_RE)
+    log("restart synapse: killed")
+    # 优先让 watchdog 拉起（15 秒左右）；查不到就自己起
+    if await wait_port(8008, 45):
+        return True
+    log("restart synapse: watchdog 没拉起，自己起")
+    subprocess.Popen(SYNAPSE_CMD, cwd=str(BASE), creationflags=subprocess.CREATE_NO_WINDOW,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return await wait_port(8008, 60)
+
+
+# ---------------------------------------------------------------- 健康
+@app.get("/api/ping")
+async def ping():
+    return {"ok": True, "data": {"pong": True, "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}}
+
+
+@app.get("/api/status")
+async def status(authorization: str | None = Header(None)):
+    check_token(authorization)
+    loaded = None
+    try:
+        async with httpx.AsyncClient(timeout=4) as c:
+            r = await c.get(OLLAMA + "/api/ps")
+            models = r.json().get("models") or []
+            if models:
+                loaded = models[0].get("name")
+    except Exception:  # noqa: BLE001
+        pass
+
+    du = shutil.disk_usage("C:\\")
+    beat = None
+    beat_file = LOGDIR / "heartbeat.txt"
+    if beat_file.exists():
+        try:
+            txt = beat_file.read_text(encoding="utf-8", errors="replace")
+            # 心跳文件格式：1795871416 2026-11-28 21:10:16 sync
+            m = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", txt)
+            if m:
+                ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+                beat = int((datetime.now() - ts).total_seconds())
+        except Exception:  # noqa: BLE001
+            beat = None
+
+    return ok({
+        "synapse": {"up": port_up(8008)},
+        "bot": {"up": bot_running(), "heartbeatAge": beat},
+        "asr": {"up": port_up(9100)},
+        "ollama": {"up": port_up(11434), "loaded": loaded},
+        "mediaProxy": {"up": port_up(8010)},
+        "diskFree": "%.1f GB" % (du.free / 1024 ** 3),
+        "diskTotal": "%.1f GB" % (du.total / 1024 ** 3),
+        "cpu": psutil.cpu_percent(interval=0.3),
+        "mem": psutil.virtual_memory().percent,
+        "uptime": str(datetime.now() - datetime.fromtimestamp(psutil.boot_time())).split(".")[0],
+    })
+
+
+# ---------------------------------------------------------------- 模型
+@app.get("/api/models")
+async def models(authorization: str | None = Header(None)):
+    check_token(authorization)
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(OLLAMA + "/api/tags")
+    data = r.json()
+    loaded = set()
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            ps = await c.get(OLLAMA + "/api/ps")
+            loaded = {m.get("name") for m in (ps.json().get("models") or [])}
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for m in data.get("models", []):
+        name = m.get("name")
+        out.append({
+            "name": name,
+            "size": m.get("size"),
+            "sizeGB": round((m.get("size") or 0) / 1024 ** 3, 2),
+            "params": (m.get("details") or {}).get("parameter_size"),
+            "quant": (m.get("details") or {}).get("quantization_level"),
+            "loaded": name in loaded,
+            "modified": m.get("modified_at"),
+        })
+    out.sort(key=lambda x: -(x["size"] or 0))
+    return ok(out)
+
+
+@app.post("/api/models/pull")
+async def pull(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    name = (body or {}).get("model")
+    if not name:
+        raise HTTPException(400, "缺少 model")
+    if PULL_LOCK.locked():
+        raise HTTPException(429, "已经有一个模型在下载了，等它下完")
+
+    async def gen():
+        async with PULL_LOCK:
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=30)) as c:
+                    async with c.stream("POST", OLLAMA + "/api/pull",
+                                        json={"model": name, "stream": True}) as r:
+                        async for line in r.aiter_lines():
+                            if line.strip():
+                                yield "data: %s\n\n" % line.strip()
+            except Exception as exc:  # noqa: BLE001
+                log("pull 失败 %r" % (exc,))
+                yield "data: %s\n\n" % json.dumps({"error": str(exc)}, ensure_ascii=False)
+            yield "data: {\"status\":\"done\"}\n\n"
+
+    log("pull 模型 %s" % name)
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.delete("/api/models/{name:path}")
+async def delete_model(name: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    async with httpx.AsyncClient(timeout=40) as c:
+        r = await c.request("DELETE", OLLAMA + "/api/delete", json={"model": name})
+    if r.status_code != 200:
+        raise HTTPException(400, "删除失败：%s" % r.text[:200])
+    log("删除模型 %s" % name)
+    return ok({"deleted": name})
+
+
+# ---------------------------------------------------------------- 大肥鱼
+def bot_model_key() -> str:
+    env = env_of(BOT_ENV)
+    for k in ("DEFAULT_MODEL", "BOT_MODEL", "OLLAMA_MODEL"):
+        if k in env:
+            return k
+    return "DEFAULT_MODEL"
+
+
+@app.get("/api/bot")
+async def bot_info(authorization: str | None = Header(None)):
+    check_token(authorization)
+    env = env_of(BOT_ENV)
+    settings = {}
+    if BOT_SETTINGS.exists():
+        try:
+            settings = json.loads(BOT_SETTINGS.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            settings = {}
+    key = bot_model_key()
+    return ok({
+        "model": settings.get("model") or env.get(key, "未知"),
+        "persona": env.get("BOT_DISPLAY_NAME") or "大肥鱼",
+        "personaFile": str(BASE / "bot" / "feiyu_persona.py"),
+        "running": bot_running(),
+        "modelKey": key,
+        "temperature": settings.get("temperature"),
+        "voice_prob": settings.get("voice_prob"),
+        "sticker_prob": settings.get("sticker_prob"),
+        "envKeys": [k for k in env if "MODEL" in k.upper()],
+        "settingsFile": str(BOT_SETTINGS),
+    })
+
+
+@app.post("/api/bot/model")
+async def set_bot_model(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    model = (body or {}).get("model")
+    if not model:
+        raise HTTPException(400, "缺少 model")
+
+    async with httpx.AsyncClient(timeout=20) as c:
+        tags = (await c.get(OLLAMA + "/api/tags")).json()
+    names = [m.get("name") for m in tags.get("models", [])]
+    if model not in names:
+        raise HTTPException(400, "模型 %s 还没下载（本机有：%s）" % (model, "、".join(names[:8])))
+
+    key = bot_model_key()
+    edit_env_line(BOT_ENV, key, model)
+    # settings.json 里的 model 会热覆盖 env，两边一起改才一致
+    settings = {}
+    if BOT_SETTINGS.exists():
+        try:
+            settings = json.loads(BOT_SETTINGS.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            settings = {}
+    settings["model"] = model
+    tmp = str(BOT_SETTINGS) + ".tmp"
+    Path(tmp).write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, BOT_SETTINGS)
+
+    log("切模型 -> %s（%s + settings.json），重启 bot" % (model, key))
+    res = await restart_bot()
+    if not res.get("running"):
+        raise HTTPException(400, "配置已改，但 bot 没起来，去看 logs\\supervisor.log")
+    return ok({"model": model, "key": key, "restarted": True})
+
+
+@app.post("/api/bot/restart")
+async def api_restart_bot(authorization: str | None = Header(None)):
+    check_token(authorization)
+    res = await restart_bot()
+    log("手动重启 bot -> %s" % res)
+    return ok(res)
+
+
+# ---------------------------------------------------------------- Matrix 用户
+@app.get("/api/users")
+async def users(authorization: str | None = Header(None), from_: int = 0, limit: int = 50):
+    check_token(authorization)
+    async with httpx.AsyncClient(timeout=25) as c:
+        r = await c.get(SYNAPSE + "/_synapse/admin/v2/users",
+                        params={"from": from_, "limit": limit, "guests": "false"},
+                        headers=admin_headers())
+    if r.status_code != 200:
+        raise HTTPException(400, "查询失败：%s" % r.text[:300])
+    d = r.json()
+    return ok({
+        "total": d.get("total"),
+        "next": d.get("next_token"),
+        "users": [{
+            "user_id": u.get("name"),
+            "displayname": u.get("displayname") or "",
+            "admin": bool(u.get("admin")),
+            "deactivated": bool(u.get("deactivated")),
+            "avatar": u.get("avatar_url") or "",
+            "created": u.get("creation_ts"),
+        } for u in d.get("users", [])],
+    })
+
+
+@app.post("/api/users")
+async def create_user(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    body = body or {}
+    name = (body.get("username") or "").strip()
+    pwd = body.get("password") or ""
+    if not name or not pwd:
+        raise HTTPException(400, "缺少用户名或密码")
+    if not re.match(r"^[a-z0-9._=\-/]+$", name):
+        raise HTTPException(400, "用户名只能用 a-z 0-9 . _ - = /")
+    server = root_env("SERVER_NAME") or "qmypc.tail7337aa.ts.net"
+    uid = body.get("user_id") or "@%s:%s" % (name, server)
+    async with httpx.AsyncClient(timeout=25) as c:
+        r = await c.put(SYNAPSE + "/_synapse/admin/v2/users/" + uid,
+                        json={"password": pwd, "displayname": body.get("displayname", name)},
+                        headers=admin_headers())
+    if r.status_code not in (200, 201):
+        raise HTTPException(400, "建号失败：%s" % r.text[:300])
+    log("建号 %s" % uid)
+    return ok({"user_id": uid})
+
+
+@app.post("/api/users/{user_id}/password")
+async def set_password(user_id: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    pwd = (body or {}).get("password") or ""
+    if not pwd:
+        raise HTTPException(400, "缺少 password")
+    async with httpx.AsyncClient(timeout=25) as c:
+        r = await c.put(SYNAPSE + "/_synapse/admin/v2/users/" + user_id,
+                        json={"password": pwd}, headers=admin_headers())
+    if r.status_code != 200:
+        raise HTTPException(400, "改密码失败：%s" % r.text[:300])
+    log("改密码 %s" % user_id)
+    return ok({"user_id": user_id})
+
+
+@app.post("/api/users/{user_id}/deactivate")
+async def deactivate(user_id: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    async with httpx.AsyncClient(timeout=40) as c:
+        r = await c.post(SYNAPSE + "/_synapse/admin/v1/deactivate/" + user_id,
+                         json={"erase": False}, headers=admin_headers())
+    if r.status_code != 200:
+        raise HTTPException(400, "停用失败：%s" % r.text[:300])
+    log("停用 %s" % user_id)
+    return ok({"user_id": user_id})
+
+
+# ---------------------------------------------------------------- 注册窗口
+def reg_state() -> dict:
+    txt = HS_YAML.read_text(encoding="utf-8", errors="replace")
+    out = {"open": False, "withoutVerification": False}
+    for line in txt.splitlines():
+        s = line.strip()
+        if s.startswith("enable_registration:"):
+            out["open"] = s.split(":", 1)[1].strip().lower() == "true"
+        elif s.startswith("enable_registration_without_verification:"):
+            out["withoutVerification"] = s.split(":", 1)[1].strip().lower() == "true"
+    return out
+
+
+@app.get("/api/register-window")
+async def get_window(authorization: str | None = Header(None)):
+    check_token(authorization)
+    d = reg_state()
+    d["synapseUp"] = port_up(8008)
+    return ok(d)
+
+
+@app.post("/api/register-window")
+async def set_window(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    want = bool((body or {}).get("open"))
+    txt = HS_YAML.read_text(encoding="utf-8", errors="replace")
+    lines, done = [], False
+    for line in txt.splitlines():
+        s = line.strip()
+        if s.startswith("enable_registration:"):
+            lines.append("enable_registration: %s" % ("true" if want else "false"))
+            done = True
+        elif s.startswith("enable_registration_without_verification:"):
+            lines.append("enable_registration_without_verification: %s" % ("true" if want else "false"))
+        else:
+            lines.append(line)
+    if not done:
+        raise HTTPException(400, "homeserver.yaml 里没找到 enable_registration")
+
+    shutil.copy(HS_YAML, str(HS_YAML) + ".bak")
+    tmp = str(HS_YAML) + ".tmp"
+    Path(tmp).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, HS_YAML)
+    log("注册窗口 -> %s，重启 synapse" % want)
+
+    up = await restart_synapse()
+    d = reg_state()
+    d["synapseUp"] = up
+    return ok(d)
+
+
+# ---------------------------------------------------------------- 启动
+if __name__ == "__main__":
+    import uvicorn
+    log("控制台后端启动 http://0.0.0.0:9200")
+    uvicorn.run(app, host="0.0.0.0", port=9200, log_level="warning")

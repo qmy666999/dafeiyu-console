@@ -1,0 +1,643 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../api/console.dart';
+import '../app_state.dart';
+import '../widgets/ui.dart';
+
+/// 模型页：看有哪些模型、切换大肥鱼用的模型、下载新模型、删除旧模型。
+class ModelsPage extends StatefulWidget {
+  const ModelsPage({super.key, required this.app, required this.active});
+
+  final AppState app;
+  final bool active;
+
+  @override
+  State<ModelsPage> createState() => _ModelsPageState();
+}
+
+class _ModelsPageState extends State<ModelsPage> {
+  List<ModelInfo> _models = const <ModelInfo>[];
+  String? _current;
+  String? _error;
+  bool _loading = false;
+  bool _starting = true;
+
+  bool _pulling = false;
+  String? _pullTarget;
+  PullProgress? _progress;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant ModelsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) {
+      _load(silent: true);
+    }
+  }
+
+  bool get _busy => _pulling || _starting;
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _starting = true;
+      });
+    }
+    try {
+      final api = widget.app.api;
+      final models = await api.models();
+      String? current;
+      try {
+        current = (await api.bot()).model;
+      } catch (e) {
+        debugPrint('读取当前模型失败（列表仍可显示）：$e');
+      }
+      if (!mounted) return;
+      setState(() {
+        _models = models;
+        if (current != null) _current = current;
+        _error = null;
+      });
+    } on ApiException catch (e) {
+      debugPrint('读取模型列表失败：$e');
+      if (!mounted) return;
+      setState(() => _error = e.message);
+    } catch (e) {
+      debugPrint('读取模型列表失败（未知异常）：$e');
+      if (!mounted) return;
+      setState(() => _error = '读取模型列表失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _starting = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Scaffold(
+      appBar: pageAppBar(
+        context,
+        '模型',
+        actions: <Widget>[
+          IconButton(
+            onPressed: _busy ? null : () => _load(),
+            tooltip: '刷新',
+            icon: _loading
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+          ),
+          IconButton(
+            onPressed: _busy ? null : _openPullSheet,
+            tooltip: '下载模型',
+            icon: const Icon(Icons.add_rounded),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: () => _load(silent: true),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+          children: <Widget>[
+            if (_error != null) ErrorCard(message: _error!, onRetry: () => _load()),
+            if (_pulling) ...<Widget>[
+              _progressCard(theme),
+              const SizedBox(height: 8),
+            ],
+            SectionLabel(
+              '大肥鱼正在用',
+              trailing: _current == null
+                  ? null
+                  : Text(
+                      '共 ${_models.length} 个模型',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+            ),
+            _currentCard(theme),
+            const SizedBox(height: 20),
+            const SectionLabel('已下载'),
+            _listCard(theme),
+            const SizedBox(height: 14),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
+                _pulling
+                    ? '下载中，其他操作先等一下。' //
+                    : '点模型切换 · 左滑删除 · 右上角 ＋ 下载新的',
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _progressCard(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final p = _progress;
+    final fraction = p?.fraction;
+    final percent = fraction == null ? null : (fraction * 100).toStringAsFixed(0);
+
+    return Card.filled(
+      margin: EdgeInsets.zero,
+      color: scheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.downloading_rounded, color: scheme.onSecondaryContainer),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '正在下载 ${_pullTarget ?? ''}',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+                Text(
+                  percent == null ? '…' : '$percent%',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSecondaryContainer,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            LinearProgressIndicator(
+              value: fraction,
+              minHeight: 8,
+              borderRadius: BorderRadius.circular(6),
+              backgroundColor: scheme.surface.withValues(alpha: 0.5),
+              color: scheme.primary,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              p?.label ?? '正在连接 Ollama…',
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSecondaryContainer),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '下载期间别退出这个页面，进度靠这条连接实时更新。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSecondaryContainer.withValues(alpha: 0.75),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _currentCard(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final current = _current;
+    final match = _models.where((m) => m.name == current);
+    final info = match.isEmpty ? null : match.first;
+
+    return Card.filled(
+      margin: EdgeInsets.zero,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        leading: Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Icon(Icons.smart_toy_rounded, color: scheme.onPrimaryContainer),
+        ),
+        title: Text(
+          current ?? '还没读到',
+          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(
+          info?.summary ?? (current == null ? '下拉刷新试试' : '列表里没找到这个模型'),
+          style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+        trailing: Icon(Icons.check_circle_rounded, color: scheme.primary),
+      ),
+    );
+  }
+
+  Widget _listCard(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    if (_starting && _models.isEmpty) {
+      return const Card.outlined(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: 36),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+    if (_models.isEmpty) {
+      return EmptyCard(
+        text: _error == null ? '还没有下载任何模型，点右上角 ＋ 拉一个下来' : '暂时读不到模型列表',
+      );
+    }
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: <Widget>[
+          for (var i = 0; i < _models.length; i++) ...<Widget>[
+            _modelTile(theme, _models[i]),
+            if (i != _models.length - 1)
+              Divider(
+                height: 1,
+                indent: 72,
+                endIndent: 16,
+                color: scheme.outlineVariant.withValues(alpha: 0.5),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _modelTile(ThemeData theme, ModelInfo model) {
+    final scheme = theme.colorScheme;
+    final isCurrent = model.name == _current;
+
+    final tile = ListTile(
+      enabled: !_busy,
+      onTap: _busy ? null : () => _onTapModel(model),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: (isCurrent ? scheme.primary : scheme.surfaceContainerHighest)
+              .withValues(alpha: isCurrent ? 1 : 0.6),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          isCurrent
+              ? Icons.check_rounded
+              : (model.loaded ? Icons.bolt_rounded : Icons.memory_rounded),
+          size: 21,
+          color: isCurrent ? scheme.onPrimary : scheme.onSurfaceVariant,
+        ),
+      ),
+      title: Text(
+        model.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+          color: isCurrent ? scheme.primary : null,
+        ),
+      ),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Text(
+          model.summary,
+          style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+      ),
+      trailing: isCurrent
+          ? Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: scheme.primaryContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '在用',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onPrimaryContainer,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            )
+          : Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
+    );
+
+    if (isCurrent || _busy) return tile;
+
+    return Dismissible(
+      key: ValueKey<String>('model-${model.name}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 24),
+        color: scheme.errorContainer,
+        child: Icon(Icons.delete_outline_rounded, color: scheme.onErrorContainer),
+      ),
+      confirmDismiss: (_) => _confirmDelete(model),
+      onDismissed: (_) {
+        setState(() => _models = List<ModelInfo>.of(_models)
+          ..removeWhere((m) => m.name == model.name));
+        unawaited(_deleteRemote(model));
+      },
+      child: tile,
+    );
+  }
+
+  Future<void> _onTapModel(ModelInfo model) async {
+    if (model.name == _current) {
+      showCapsuleToast(context, '已经是大肥鱼在用的模型了');
+      return;
+    }
+
+    final ok = await confirmAction(
+      context,
+      title: '切换模型？',
+      message: '把大肥鱼切到 ${model.name}？\n\n'
+          '切换会重启大肥鱼，正在进行的对话会中断，通常 10–40 秒恢复。',
+      confirmText: '切换并重启',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+
+    setState(() => _starting = true);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => BlockingDialog(text: '正在切换到大肥鱼 ${model.name}…\n重启需要一会儿，别退出'),
+    );
+    try {
+      await widget.app.api.switchModel(model.name);
+      if (!mounted) return;
+      navigator.pop();
+      setState(() => _current = model.name);
+      showCapsuleToast(context, '大肥鱼已切到 ${model.name}');
+      unawaited(_load(silent: true));
+    } catch (e) {
+      debugPrint('切换模型失败：$e');
+      if (!mounted) return;
+      navigator.pop();
+      showCapsuleToast(
+        context,
+        e is ApiException ? e.message : '切换失败：$e',
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  Future<void> _openPullSheet() async {
+    if (_pulling) return;
+    final name = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _PullSheet(),
+    );
+    if (name == null || !mounted) return;
+    await _startPull(name);
+  }
+
+  Future<void> _startPull(String name) async {
+    final ok = await confirmAction(
+      context,
+      title: '下载模型？',
+      message: '从 Ollama 拉取 $name。\n\n'
+          '大模型通常有几个 GB，会占服务器磁盘，下载时间看网速。下载时 App 里其他操作会先停着。',
+      confirmText: '开始下载',
+    );
+    if (!ok || !mounted) return;
+
+    setState(() {
+      _pulling = true;
+      _pullTarget = name;
+      _progress = null;
+    });
+
+    var finished = false;
+    try {
+      await for (final progress in widget.app.api.pullModel(name)) {
+        if (!mounted) return;
+        finished = progress.status == 'done';
+        setState(() => _progress = progress);
+      }
+      if (!mounted) return;
+      if (finished) {
+        showCapsuleToast(context, '$name 下载完成');
+      } else {
+        showCapsuleToast(context, '$name 下载结束（没有收到完成标记）', isError: true);
+      }
+    } on ApiException catch (e) {
+      debugPrint('下载模型失败：$e');
+      if (mounted) showCapsuleToast(context, e.message, isError: true);
+    } catch (e) {
+      debugPrint('下载模型失败（未知异常）：$e');
+      if (mounted) showCapsuleToast(context, '下载失败：$e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _pulling = false;
+          _pullTarget = null;
+          _progress = null;
+        });
+        unawaited(_load(silent: true));
+      }
+    }
+  }
+
+  Future<bool> _confirmDelete(ModelInfo model) async {
+    if (_busy) return false;
+    if (model.name == _current) {
+      showCapsuleToast(context, '正在用的模型不能删，先切到别的', isError: true);
+      return false;
+    }
+
+    final first = await confirmAction(
+      context,
+      title: '删除模型？',
+      message: '把 ${model.name}（${model.sizeLabel}）从服务器上删掉。\n\n'
+          '以后还要用的话，得重新下载。',
+      confirmText: '继续',
+      destructive: true,
+    );
+    if (!first || !mounted) return false;
+
+    final second = await confirmAction(
+      context,
+      title: '再确认一次',
+      message: '删除 ${model.name} 之后无法撤销。',
+      cancelText: '算了',
+      confirmText: '删除',
+      destructive: true,
+    );
+    return second;
+  }
+
+  Future<void> _deleteRemote(ModelInfo model) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => BlockingDialog(text: '正在删除 ${model.name}…'),
+    );
+    try {
+      await widget.app.api.deleteModel(model.name);
+      if (!mounted) return;
+      navigator.pop();
+      showCapsuleToast(context, '已删除 ${model.name}');
+    } catch (e) {
+      debugPrint('删除模型失败：$e');
+      if (!mounted) return;
+      navigator.pop();
+      showCapsuleToast(
+        context,
+        e is ApiException ? e.message : '删除失败：$e',
+        isError: true,
+      );
+    } finally {
+      if (mounted) unawaited(_load(silent: true));
+    }
+  }
+}
+
+/// 输入或选一个模型名，返回用户确认的名字。
+class _PullSheet extends StatefulWidget {
+  const _PullSheet();
+
+  @override
+  State<_PullSheet> createState() => _PullSheetState();
+}
+
+class _PullSheetState extends State<_PullSheet> {
+  static const List<String> _suggestions = <String>[
+    'qwen3:14b',
+    'qwen3:8b',
+    'deepseek-r1:8b',
+    'bge-m3:latest',
+  ];
+
+  final TextEditingController _controller = TextEditingController(text: 'qwen3:14b');
+  String? _hint;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _controller.text.trim();
+    if (name.isEmpty) {
+      setState(() => _hint = '先填一个模型名，例如 qwen3:8b');
+      return;
+    }
+    if (name.contains(' ')) {
+      setState(() => _hint = '模型名里不能有空格');
+      return;
+    }
+    Navigator.of(context).pop(name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 0,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('下载模型', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          Text(
+            '名字就是 Ollama 的模型标签，比如 qwen3:8b。服务器会去 Ollama 仓库拉。',
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            autocorrect: false,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: '模型名',
+              hintText: 'qwen3:8b',
+              border: const OutlineInputBorder(),
+              prefixIcon: const Icon(Icons.memory_rounded),
+              errorText: _hint,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            '常用',
+            style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final name in _suggestions)
+                ActionChip(
+                  label: Text(name),
+                  onPressed: () => setState(() {
+                    _controller.text = name;
+                    _hint = null;
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 22),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('取消'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _submit,
+                  icon: const Icon(Icons.download_rounded),
+                  label: const Text('开始下载'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
