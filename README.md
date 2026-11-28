@@ -47,7 +47,29 @@ dafeiyu-console/
 cd app
 flutter pub get
 flutter run                 # 插着手机时
-flutter build apk --release # 出包：app/build/app/outputs/flutter-apk/app-release.apk
+flutter build apk --release --target-platform android-arm64
+# 出包：app/build/app/outputs/flutter-apk/app-release.apk
+```
+
+签名读 `app/android/key.properties`（不进 git）：
+
+```properties
+storeFile=C:/matrix-ai/keys/dafeiyu-console.jks
+storePassword=***
+keyAlias=dafeiyu
+keyPassword=***
+```
+
+没有这个文件时退回 debug 签名，本地调试不用配。**这个 .jks 必须备份**，丢了以后更新都装不上。
+
+出正式包后复制成两个名字，中文名给用户看、ASCII 名传服务器：
+
+```powershell
+$v = "0.3.0"
+New-Item -ItemType Directory -Force dist | Out-Null
+Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\大肥鱼服务器-v$v.apk"
+Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\dafeiyu-console-v$v.apk"
+(Get-FileHash "dist\dafeiyu-console-v$v.apk" -Algorithm SHA256).Hash
 ```
 
 跑测试：
@@ -144,6 +166,20 @@ Android 12 以下「跟随壁纸」会置灰，并在下面说明原因。
 
 实现上 `DynamicColorBuilder` 真的接进了主题：动态色可用时由 `schemeFromDynamic()` 把系统给的
 一整套颜色角色搬过来，而不是只拿主色当种子。
+
+## 应用内更新
+
+「设置 → 关于 → 检查更新」。
+
+- 清单：`https://qmypc.tail7337aa.ts.net/updates/console.json`（和 FluffyChatX 的 `latest.json` 同目录、互不覆盖）
+- 比的是 `version_code`（整数），不是版本名字符串
+- 有新版本：对话框显示版本号、大小、更新说明；点「立即更新」下载到 `<缓存>/update/`，显示百分比 / 已下载 / 大小 / 速度，可取消
+- 下载完先比对 `sha256`，对不上就删掉并提示「文件校验失败」，绝不装坏包
+- 校验通过后用自己声明的 `FileProvider`（authority `${applicationId}.fileprovider`）拉起系统安装器
+- 检查失败不弹错误框，只在页面里写「检查失败：<具体原因>」+ 重试
+
+发版顺序：升版本 → 构建 → 传 APK 到 `C:\matrix-ai\updates\` → **最后**改 `console.json`
+（顺序反了，用户会拿到新清单配旧包、校验失败）。
 
 ## 错误提示
 

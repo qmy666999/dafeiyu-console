@@ -5,6 +5,7 @@ import '../app_state.dart';
 import '../appearance.dart';
 import '../widgets/ui.dart';
 import 'appearance.dart';
+import 'update.dart';
 
 /// 设置主页：外观 / 服务器地址 / Token / 关于，点进去分别是二级页。
 class SettingsPage extends StatelessWidget {
@@ -428,6 +429,18 @@ class _AboutPage extends StatelessWidget {
                   leading: const Icon(Icons.info_outline_rounded),
                   title: const Text('版本'),
                   subtitle: Text(app.appVersionLabel),
+                ),
+                Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+                ListTile(
+                  leading: const Icon(Icons.system_update_rounded),
+                  title: const Text('检查更新'),
+                  subtitle: const Text('从服务器上的 console.json 看有没有新版本'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (context) => UpdatePage(app: app),
+                    ),
+                  ),
                 ),
                 Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
                 ListTile(

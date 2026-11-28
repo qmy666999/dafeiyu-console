@@ -23,6 +23,22 @@
 - 供应商的 API Key 只在后端落地（`providers.json`），接口只回 `sk-xxxx****` 这种掩码；报错里的 key 也会被打码。
 - 供应商自己的 401/429 不再被 App 误报成「控制台 Token 无效」，而是照实显示对方原话。
 
+### 应用内更新（同版本补的打包与安装改动）
+
+- **换成自己的正式签名**：`C:\matrix-ai\keys\dafeiyu-console.jks`（RSA 2048，10000 天），
+  配置在 `app/android/key.properties`（不进 git）；没有这个文件才退回 debug 签名。
+  ⚠️ 这个 keystore 丢/换，以后所有更新都装不上，只能卸载重装。
+- **安装包改名**：本地 `dist/大肥鱼服务器-v0.3.0.apk`；服务器上存 ASCII 名
+  `dafeiyu-console-v0.3.0.apk`，App 下载后存成中文名再交给安装器。
+- **应用内更新**：设置 → 关于 → 检查更新。拉 `https://qmypc.tail7337aa.ts.net/updates/console.json`，
+  按 `version_code` 比大小；有新版本弹框（版本号、大小、更新说明），下载到
+  `<缓存>/update/`，带百分比 / 已下载 / 速度，可取消；下完先比对 SHA256，不匹配就删掉并提示；
+  校验通过用自己声明的 FileProvider 拉起系统安装器。检查失败只在页面里写原因，不弹错误框。
+- 新增 `REQUEST_INSTALL_PACKAGES` 权限、`FileProvider`（authority `${applicationId}.fileprovider`）、
+  `res/xml/file_paths.xml`（只暴露 `cache-path update/`）。
+- 新增 `app/lib/update/`（清单解析 / 下载 / 校验 / 安装桥）、`app/lib/pages/update.dart`；
+  新增依赖 `path_provider`、`crypto`。
+
 ## 0.2.0 (2) — 2026-11-28
 
 ### 新增

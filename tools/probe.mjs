@@ -84,6 +84,37 @@ for (const action of actions) {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: arg }] });
     console.log('media', arg);
     await sleep(1500);
+  } else if (verb === 'offline') {
+    await send('Network.enable', {});
+    await send('Network.emulateNetworkConditions', {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    });
+    console.log('offline');
+    await sleep(500);
+  } else if (verb === 'online') {
+    await send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    });
+    console.log('online');
+    await sleep(500);
+  } else if (verb === 'throttle') {
+    // 把下载限速到 arg KB/s，好让进度条停在半路
+    const bps = Math.max(1, Number(arg)) * 1024;
+    await send('Network.enable', {});
+    await send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 40,
+      downloadThroughput: bps,
+      uploadThroughput: bps,
+    });
+    console.log('throttle', `${arg} KB/s`);
+    await sleep(500);
   } else if (verb === 'sem') {
     // 打开 Flutter 的语义树，方便按名字找元素
     const r = await send('Runtime.evaluate', {
