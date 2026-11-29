@@ -1,0 +1,14 @@
+{
+    "global":  {
+                   "mode":  "whitelist",
+                   "whitelist":  [
+                                     "@me:example.org"
+                                 ],
+                   "blacklist":  [
+
+                                 ]
+               },
+    "per_user":  [
+
+                 ]
+}

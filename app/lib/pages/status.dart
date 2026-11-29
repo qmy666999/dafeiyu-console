@@ -7,6 +7,7 @@ import '../app_state.dart';
 import '../switching.dart';
 import '../widgets/ui.dart';
 import 'models.dart';
+import 'access.dart';
 import 'persona.dart';
 
 /// 首页（状态）：服务状态 + 当前模型 + 模型管理 + 机器信息 + 快捷操作，全在一块。
@@ -32,8 +33,10 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   AppStatus? _status;
   BotInfo? _bot;
   PersonaInfo? _persona;
+  AccessInfo? _access;
   String? _statusError;
   String? _personaError;
+  String? _accessError;
   DateTime? _updatedAt;
 
   bool _loading = false;
@@ -163,6 +166,26 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     }
   }
 
+  /// 对话规则摘要（单独一个接口，失败也不影响别的区块）。
+  Future<void> _refreshAccess() async {
+    try {
+      final info = await widget.app.api.access();
+      if (!mounted) return;
+      setState(() {
+        _access = info;
+        _accessError = null;
+      });
+    } on ApiException catch (e) {
+      debugPrint('读取对话规则失败：$e');
+      if (!mounted) return;
+      setState(() => _accessError = e.message);
+    } catch (e) {
+      debugPrint('读取对话规则失败（未知异常）：$e');
+      if (!mounted) return;
+      setState(() => _accessError = '读取失败：$e');
+    }
+  }
+
   /// 下拉 / 右上 ⟳：全部区块一起刷。
   Future<void> _refreshAll({bool silent = false}) async {
     if (_busy) {
@@ -174,6 +197,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       await Future.wait<void>(<Future<void>>[
         _refreshStatus(silent: silent),
         _refreshPersona(),
+        _refreshAccess(),
         _modelsState.currentState?.reload(silent: true) ?? Future<void>.value(),
       ]);
     } finally {
@@ -191,6 +215,14 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     await _refreshPersona();
+  }
+
+  Future<void> _openAccess() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => AccessPage(app: widget.app)),
+    );
+    if (!mounted) return;
+    await _refreshAccess();
   }
 
   Future<void> _jumpToModels() async {
@@ -324,6 +356,12 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     final vision = status?.modelVision ?? _bot?.vision;
     final isCloud = kind == '云端';
     final loaded = providerName != null && modelName != null;
+    // 云端已经用徽标写过一次了，副标题不再重复「云端」。
+    final bits = <String>[
+      if (!isCloud) kind ?? '未知位置',
+      if (vision != null) (vision ? '支持看图' : '不支持看图'),
+    ];
+    final subtitle = bits.isEmpty ? (kind ?? '未知位置') : bits.join(' · ');
 
     return Card.filled(
       margin: EdgeInsets.zero,
@@ -372,10 +410,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                       ],
                       Flexible(
                         child: Text(
-                          <String>[
-                            kind ?? '未知位置',
-                            if (vision != null) (vision ? '支持看图' : '不支持看图'),
-                          ].join(' · '),
+                          subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
@@ -446,6 +481,15 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
             : (persona == null
                 ? '状态未知'
                 : '${persona.length} 字 · ${persona.clockLabel} 更新'),
+      ),
+      _ServiceRow(
+        key: 'access',
+        name: '对话规则',
+        icon: Icons.forum_rounded,
+        up: _accessError != null ? false : (_access == null ? null : true),
+        detail: _accessError != null
+            ? '读不到规则 · 点进去重试'
+            : (_access == null ? '状态未知' : _access!.summary),
       ),
     ];
 
@@ -553,6 +597,10 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   void _onTapService(_ServiceRow row) {
     if (row.key == 'persona') {
       _openPersona();
+      return;
+    }
+    if (row.key == 'access') {
+      _openAccess();
       return;
     }
     _showServiceSheet(row);

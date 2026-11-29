@@ -380,3 +380,211 @@ class PersonaInfo {
     return parts.length > 1 ? parts[1] : updatedAt;
   }
 }
+
+/// 服务器里的一个用户（带显示名，选人时看得懂）。
+class DirectoryUser {
+  const DirectoryUser({
+    required this.userId,
+    required this.displayName,
+    required this.avatarUrl,
+    required this.roomCount,
+    required this.isSelf,
+    required this.isBot,
+  });
+
+  final String userId;
+  final String displayName;
+  final String avatarUrl;
+  final int roomCount;
+  final bool isSelf;
+  final bool isBot;
+
+  factory DirectoryUser.fromJson(Map<String, dynamic> d) {
+    final uid = '${d['user_id'] ?? ''}';
+    final name = '${d['display_name'] ?? ''}'.trim();
+    return DirectoryUser(
+      userId: uid,
+      displayName: name.isEmpty ? localpartOf(uid) : name,
+      avatarUrl: '${d['avatar_url'] ?? ''}',
+      roomCount: (d['room_count'] as num?)?.toInt() ?? 0,
+      isSelf: d['is_self'] == true,
+      isBot: d['is_bot'] == true,
+    );
+  }
+
+  /// `@qzr:host` -> `qzr`
+  static String localpartOf(String userId) {
+    final at = userId.indexOf(':');
+    final head = at >= 0 ? userId.substring(0, at) : userId;
+    return head.startsWith('@') ? head.substring(1) : head;
+  }
+
+  /// `@qzr:host` -> `@qzr`（列表里的小灰字）
+  String get shortId {
+    final at = userId.indexOf(':');
+    return at >= 0 ? userId.substring(0, at) : userId;
+  }
+
+  bool get hasAvatar => avatarUrl.startsWith('mxc://');
+}
+
+/// 某个人的单独规则。
+class AccessRule {
+  const AccessRule({
+    required this.userId,
+    required this.displayName,
+    required this.enabled,
+    required this.proactive,
+    required this.voice,
+    required this.stickers,
+    required this.topics,
+    required this.blockedTopics,
+    required this.extraPrompt,
+  });
+
+  final String userId;
+  final String displayName;
+  final bool enabled;
+  final bool proactive;
+  final bool voice;
+  final bool stickers;
+  final List<String> topics;
+  final List<String> blockedTopics;
+  final String extraPrompt;
+
+  factory AccessRule.fromJson(Map<String, dynamic> d) {
+    List<String> list(Object? value) {
+      final out = <String>[];
+      if (value is List) {
+        for (final item in value) {
+          final text = '$item'.trim();
+          if (text.isNotEmpty && !out.contains(text)) out.add(text);
+        }
+      }
+      return out;
+    }
+
+    final uid = '${d['user_id'] ?? ''}';
+    final name = '${d['display_name'] ?? ''}'.trim();
+    return AccessRule(
+      userId: uid,
+      displayName: name.isEmpty ? DirectoryUser.localpartOf(uid) : name,
+      enabled: d['enabled'] != false,
+      proactive: d['proactive'] == true,
+      voice: d['voice'] != false,
+      stickers: d['stickers'] != false,
+      topics: list(d['topics']),
+      blockedTopics: list(d['blocked_topics']),
+      extraPrompt: '${d['extra_prompt'] ?? ''}'.trim(),
+    );
+  }
+
+  AccessRule copyWith({
+    bool? enabled,
+    bool? proactive,
+    bool? voice,
+    bool? stickers,
+    List<String>? topics,
+    List<String>? blockedTopics,
+    String? extraPrompt,
+  }) {
+    return AccessRule(
+      userId: userId,
+      displayName: displayName,
+      enabled: enabled ?? this.enabled,
+      proactive: proactive ?? this.proactive,
+      voice: voice ?? this.voice,
+      stickers: stickers ?? this.stickers,
+      topics: topics ?? this.topics,
+      blockedTopics: blockedTopics ?? this.blockedTopics,
+      extraPrompt: extraPrompt ?? this.extraPrompt,
+    );
+  }
+
+  /// 列表副标题：已禁止 / 允许 · 不限话题 / 允许 · 只聊 技术/工作
+  String get summary {
+    if (!enabled) {
+      return '已禁止';
+    }
+    if (topics.isEmpty) {
+      return '允许 · 不限话题';
+    }
+    return '允许 · 只聊 ${topics.join('/')}';
+  }
+
+  String get shortId {
+    final at = userId.indexOf(':');
+    return at >= 0 ? userId.substring(0, at) : userId;
+  }
+}
+
+/// 全局规则 + 所有人的规则。
+class AccessInfo {
+  const AccessInfo({
+    required this.mode,
+    required this.whitelist,
+    required this.blacklist,
+    required this.perUser,
+    required this.owner,
+    required this.summary,
+  });
+
+  final String mode;
+  final List<String> whitelist;
+  final List<String> blacklist;
+  final List<AccessRule> perUser;
+  final String owner;
+  final String summary;
+
+  factory AccessInfo.fromJson(Map<String, dynamic> d) {
+    List<String> list(Object? value) {
+      final out = <String>[];
+      if (value is List) {
+        for (final item in value) {
+          final text = '$item'.trim();
+          if (text.isNotEmpty) out.add(text);
+        }
+      }
+      return out;
+    }
+
+    final glob = d['global'];
+    final g = glob is Map ? glob : const <String, dynamic>{};
+    final users = <AccessRule>[];
+    final raw = d['per_user'];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) users.add(AccessRule.fromJson(Map<String, dynamic>.from(item)));
+      }
+    }
+    return AccessInfo(
+      mode: '${g['mode'] ?? 'everyone'}',
+      whitelist: list(g['whitelist']),
+      blacklist: list(g['blacklist']),
+      perUser: users,
+      owner: '${d['owner'] ?? ''}',
+      summary: '${d['summary'] ?? ''}',
+    );
+  }
+
+  String get modeLabel => switch (mode) {
+        'whitelist' => '仅名单内',
+        'blacklist' => '名单里的人不行',
+        _ => '所有人都可以',
+      };
+
+  List<String> get names => switch (mode) {
+        'whitelist' => whitelist,
+        'blacklist' => blacklist,
+        _ => const <String>[],
+      };
+
+  AccessRule? ruleFor(String userId) {
+    for (final rule in perUser) {
+      if (rule.userId == userId) return rule;
+    }
+    return null;
+  }
+
+  bool isOwner(String userId) => owner.isNotEmpty && userId == owner;
+}

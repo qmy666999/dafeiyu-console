@@ -305,6 +305,87 @@ class ApiClient {
     return PersonaInfo.fromJson(_dataMap(body));
   }
 
+  // ---------------- 对话规则（谁能聊、聊什么） ----------------
+
+  /// 全局模式 + 所有人的单独规则。
+  Future<AccessInfo> access() async {
+    final body = await _get('/api/access', readTimeout);
+    return AccessInfo.fromJson(_dataMap(body));
+  }
+
+  /// 服务器里的用户（带显示名），后端缓存 5 分钟。
+  Future<List<DirectoryUser>> directory({bool refresh = false}) async {
+    final body = await _get('/api/directory/users${refresh ? '?refresh=1' : ''}', actionTimeout);
+    final data = body['data'];
+    final raw = data is Map<String, dynamic> ? data['users'] : null;
+    final out = <DirectoryUser>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) out.add(DirectoryUser.fromJson(Map<String, dynamic>.from(item)));
+      }
+    }
+    return out;
+  }
+
+  /// 改全局模式/名单。
+  Future<AccessInfo> setAccessGlobal({
+    String? mode,
+    List<String>? whitelist,
+    List<String>? blacklist,
+  }) async {
+    final body = await _put(
+      '/api/access/global',
+      <String, dynamic>{
+        'mode': ?mode,
+        'whitelist': ?whitelist,
+        'blacklist': ?blacklist,
+      },
+      actionTimeout,
+    );
+    return AccessInfo.fromJson(_dataMap(body));
+  }
+
+  /// 新增或修改某个人的规则（只传要改的字段）。
+  Future<AccessInfo> setAccessUser(
+    String userId, {
+    bool? enabled,
+    bool? proactive,
+    bool? voice,
+    bool? stickers,
+    List<String>? topics,
+    List<String>? blockedTopics,
+    String? extraPrompt,
+  }) async {
+    final body = await _put(
+      '/api/access/user/${Uri.encodeComponent(userId)}',
+      <String, dynamic>{
+        'enabled': ?enabled,
+        'proactive': ?proactive,
+        'voice': ?voice,
+        'stickers': ?stickers,
+        'topics': ?topics,
+        'blocked_topics': ?blockedTopics,
+        'extra_prompt': ?extraPrompt,
+      },
+      actionTimeout,
+    );
+    return AccessInfo.fromJson(_dataMap(body));
+  }
+
+  /// 删掉某个人的规则（回到默认）。
+  Future<AccessInfo> deleteAccessUser(String userId) async {
+    final uri = _uri('/api/access/user/${Uri.encodeComponent(userId)}');
+    final http.Response response;
+    try {
+      response = await _client.delete(uri, headers: _headers).timeout(actionTimeout);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      debugPrint('DELETE $uri 失败: $e');
+      throw ApiException(describeNetworkError(e, uri));
+    }
+    return AccessInfo.fromJson(_dataMap(_decode(response, uri)));
+  }
   Future<Map<String, dynamic>> _get(String path, Duration timeout) async {
     final uri = _uri(path);
     try {

@@ -4,7 +4,7 @@
 
 Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制台后端。
 
-当前版本：**0.5.0 (7)**
+当前版本：**0.6.0 (8)**
 
 仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
 下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
@@ -25,7 +25,7 @@ dafeiyu-console/
 │   │   ├── app_state.dart      服务器地址 + Token
 │   │   ├── appearance.dart     明暗模式、主题色
 │   │   └── main.dart
-│   ├── test/            18 条测试
+│   ├── test/            21 条测试
 │   └── pubspec.yaml
 ├── backend/
 │   ├── console.py       控制台后端（FastAPI，默认 0.0.0.0:9200）
@@ -65,7 +65,7 @@ keyPassword=***
 出正式包后复制成两个名字，中文名给用户看、ASCII 名传服务器：
 
 ```powershell
-$v = "0.5.0"
+$v = "0.6.0"
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\大肥鱼服务器-v$v.apk"
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\dafeiyu-console-v$v.apk"
@@ -132,6 +132,17 @@ curl -H "Authorization: Bearer wrong" http://127.0.0.1:9200/api/status   # 401
   - 「供应商」：列出所有供应商，在用那家打勾；点一家展开模型列表，点模型即切换（同样只改配置、不重启）；
     长按可编辑 / 删除（当前在用的不给删）。右上角 `＋` 打开新增页。
 - **设置**：外观、服务器地址、Token、关于，都是二级页。
+
+## 对话规则（谁能和它说话）
+
+状态页服务区第 5 行「对话规则」进设置页：
+
+- **谁能和它说话**：所有人都可以 / 只有名单里的人 / 名单里的人不行，选中即保存。
+- **名单**：只对「只有名单里的人」「名单里的人不行」两种模式出现，可加可删；房主 @me 永远在白名单里，不能移除。
+- **按人设置**：开关「允许和它聊天 / 可以主动找他 / 给他发语音 / 给他发表情包」，可以设「只聊这些话题（软引导）」「不提这些话题（命中就硬拦）」「额外要求（追加到人设）」。开关和标签都是点一下立即保存，失败会退回原值并提示。
+- 规则按**发送者**判断，群聊里也一样：群里谁能触发它，看的是那个人自己的规则。
+
+规则文件在后端 C:\matrix-ai\access_rules.json（不进 git，样例见 ackend/access_rules.example.json）。改完下一条消息就生效，不用重启机器人。
 
 ## 切换模型
 

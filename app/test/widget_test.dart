@@ -22,15 +22,15 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '大肥鱼控制台',
       packageName: 'chat.dafeiyu.console',
-      version: '0.5.0',
-      buildNumber: '7',
+      version: '0.6.0',
+      buildNumber: '8',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final app = AppState();
     await app.load();
-    expect(app.appVersion, '0.5.0 (7)');
-    expect(app.appVersionLabel, '0.5.0 (7)');
+    expect(app.appVersion, '0.6.0 (8)');
+    expect(app.appVersionLabel, '0.6.0 (8)');
   });
 
   test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {
@@ -263,6 +263,67 @@ void main() {
       expect(info.length, 3);
       expect(info.clockLabel, '');
       expect(info.isDefault, isTrue);
+    });
+  });
+
+  group('对话规则', () {
+    test('AccessInfo 解析：全局模式、名单、单人规则摘要', () {
+      final info = AccessInfo.fromJson(<String, dynamic>{
+        'global': <String, dynamic>{
+          'mode': 'whitelist',
+          'whitelist': <String>['@me:qmypc.tail7337aa.ts.net', '@qzr:qmypc.tail7337aa.ts.net'],
+          'blacklist': <String>[],
+        },
+        'per_user': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'user_id': '@qzr:qmypc.tail7337aa.ts.net',
+            'display_name': 'QZR',
+            'enabled': true,
+            'proactive': false,
+            'voice': false,
+            'stickers': false,
+            'topics': <String>['技术', '工作'],
+            'blocked_topics': <String>['政治'],
+            'extra_prompt': '简短一点',
+          },
+          <String, dynamic>{
+            'user_id': '@zh:qmypc.tail7337aa.ts.net',
+            'display_name': '珠何',
+            'enabled': false,
+          },
+        ],
+        'owner': '@me:qmypc.tail7337aa.ts.net',
+        'summary': '仅名单内 · 2 人单独设置',
+      });
+      expect(info.modeLabel, '仅名单内');
+      expect(info.names.length, 2);
+      expect(info.ruleFor('@qzr:qmypc.tail7337aa.ts.net')!.summary, '允许 · 只聊 技术/工作');
+      expect(info.ruleFor('@zh:qmypc.tail7337aa.ts.net')!.summary, '已禁止');
+      expect(info.isOwner('@me:qmypc.tail7337aa.ts.net'), isTrue);
+      expect(info.perUser.first.shortId, '@qzr');
+      expect(info.perUser.first.voice, isFalse);
+    });
+
+    test('显示名缺失时回退成 id 前缀，不会是空白', () {
+      final user = DirectoryUser.fromJson(<String, dynamic>{
+        'user_id': '@qmyu:qmypc.tail7337aa.ts.net',
+        'display_name': '   ',
+        'room_count': 3,
+        'is_self': false,
+      });
+      expect(user.displayName, 'qmyu');
+      expect(user.shortId, '@qmyu');
+      expect(user.roomCount, 3);
+    });
+
+    test('多人（群聊）里中文话题不会被吞', () {
+      final rule = AccessRule.fromJson(<String, dynamic>{
+        'user_id': '@qzr:x',
+        'display_name': '珠何',
+        'topics': <String>['技术', '技术', ' 工作 '],
+      });
+      expect(rule.topics, <String>['技术', '工作']);
+      expect(rule.summary, '允许 · 只聊 技术/工作');
     });
   });
 }

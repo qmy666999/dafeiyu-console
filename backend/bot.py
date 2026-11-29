@@ -60,6 +60,11 @@ try:  # 模型供应商（providers.json + 统一 OpenAI 兼容调用）
 except Exception:  # pragma: no cover
     prov = None
 
+try:  # 和谁聊、聊什么（access_rules.json）
+    import access as access_rules
+except Exception:  # pragma: no cover
+    access_rules = None
+
 try:  # 令牌缓存：同一个账号只登录一次，避免设备列表被撑爆
     from matrix_token import load as tok_load, save as tok_save, valid as tok_valid
 except Exception:  # pragma: no cover
@@ -480,6 +485,15 @@ async def handle_image(client, room, event, names):
 
     url = getattr(event, "url", None) or content.get("url")
     caption = strip_names(body, names) if body and "m.image" not in body else ""
+
+    rule = access_rule(event.sender)
+    if rule is not None and not rule.get("allowed"):
+        log.info("规则不放行 %s，图片不处理", event.sender)
+        return
+    hit = access_blocked_word(caption, event.sender)
+    if hit:
+        await send_md(client, room.room_id, ACCESS_BLOCKED_REPLY)
+        return
     question = caption or "用中文说说这张图里有什么，重点说人/物品/文字。简短一点。"
 
     # 当前供应商看不了图：连下载都省了，直接在群里说清楚，别硬发也别让模型瞎猜
@@ -526,9 +540,10 @@ async def handle_image(client, room, event, names):
         stickers = _maybe_stickers(stickers)
         out = final or answer
         await send_md(client, room.room_id, out)
-        for sn in stickers:
-            await send_sticker(client, room.room_id, sn)
-        if not _looks_technical(out) and len(out) <= VOICE_MAX_CHARS:
+        if rule is None or rule.get("stickers", True):
+            for sn in stickers:
+                await send_sticker(client, room.room_id, sn)
+        if (rule is None or rule.get("voice", True)) and not _looks_technical(out) and len(out) <= VOICE_MAX_CHARS:
             if VOICE_ENABLED and tts_mod is not None and random.random() < VOICE_PROB:
                 await send_voice(client, room.room_id, out)
         log.info("识图完成：%s", out[:40])
@@ -745,6 +760,40 @@ async def once_chat(model, messages):
         raise _no_provider()
     return await prov.chat_once(p, messages, model=model,
                                 temperature=TEMPERATURE, timeout=TIMEOUT)
+
+
+# ---------- 说话权限 / 话题规则 ----------
+
+ACCESS_BLOCKED_REPLY = "这个我不聊。"
+
+
+def access_rule(user_id):
+    """这个人现在能不能聊、怎么聊；rules 模块没装就当成不限（老行为）。"""
+    if access_rules is None or not user_id:
+        return None
+    try:
+        return access_rules.decide(user_id)
+    except Exception:
+        log.warning("读 access_rules 失败，按默认放行", exc_info=True)
+        return None
+
+
+def access_blocked_word(text, user_id):
+    """「不提这些话题」是硬拦：命中就直接不发请求。"""
+    if access_rules is None:
+        return None
+    try:
+        return access_rules.blocked_hit(text, user_id)
+    except Exception:
+        log.warning("判断禁用话题失败", exc_info=True)
+        return None
+
+
+def peer_user(room):
+    """私聊房里对面那个人；群聊返回 None（群聊按发送者判断，不做主动消息）。"""
+    others = [u for u in getattr(room, "users", {}) if u != USER_ID]
+    return others[0] if len(others) == 1 else None
+
 
 
 # ---------- Matrix 发送 ----------
@@ -1355,13 +1404,22 @@ async def compact_history(room_id, model):
     return True
 
 
-async def answer(client, room, text):
+async def answer(client, room, text, rule=None):
     model = current_model(room.room_id)
     sys_prompt = room_system.get(room.room_id, SYSTEM_PROMPT)
     if feiyu_persona is not None:
         # 「大肥鱼」人格：把角色设定 + 当前心情/饱腹度拼进系统提示词
         feiyu_persona.on_user_message(text)
         sys_prompt = feiyu_persona.build_system_prompt(sys_prompt)
+    access_text = ""
+    if rule and access_rules is not None:
+        try:
+            access_text = "\n".join(access_rules.system_lines(rule["user_id"], text))
+        except Exception:
+            access_text = ""
+            log.warning("拼话题规则失败", exc_info=True)
+        if access_text:
+            sys_prompt = sys_prompt + "\n\n" + access_text
     # 上下文快满 -> 先把老的一半压成摘要（保留最近一半继续聊）
     await compact_history(room.room_id, model)
     hist = history[room.room_id]
@@ -1386,6 +1444,12 @@ async def answer(client, room, text):
         except Exception:
             log.warning("记忆检索失败", exc_info=True)
     messages.extend(list(hist))
+    if access_text:
+        # 放在最后一条 user 之前，模型才真当回事（放最前面的 system 里容易被盖掉）
+        messages.append({
+            "role": "system",
+            "content": "【和这个人说话的限制，必须遵守】\n" + access_text,
+        })
     messages.append({"role": "user", "content": text})
 
     resp = await client.room_send(
@@ -1426,6 +1490,9 @@ async def answer(client, room, text):
                     log.info("重生成仍带吃的，按句剔除：%s", cleaned[:40])
                     final = cleaned
         sticker_names = _maybe_stickers(sticker_names)
+        if rule and not rule.get("stickers", True):
+            # 这个人不让发表情包：连模型自己配的也去掉
+            sticker_names = []
         if not final:
             final = "（模型没返回内容）"
         if ev_id:
@@ -1435,14 +1502,15 @@ async def answer(client, room, text):
         for sn in sticker_names:
             await send_sticker(client, room.room_id, sn)
         # 模型没主动配图时，偶尔按她的心情补一张（"时不时来一张"）
-        if not sticker_names and random.random() < STICKER_AUTO_PROB:
+        allow_stickers = not rule or rule.get("stickers", True)
+        if allow_stickers and not sticker_names and random.random() < STICKER_AUTO_PROB:
             auto = _auto_sticker_name()
             if auto and random.random() < STICKER_LIB_PROB:
                 # 从几百张的大图库里挑一张对味的
                 await send_lib_sticker(client, room.room_id, auto)
             elif auto:
                 await send_sticker(client, room.room_id, auto)
-        if want_voice(text, final):
+        if (not rule or rule.get("voice", True)) and want_voice(text, final):
             await send_voice(client, room.room_id, final)
     except Exception as exc:
         log.exception("调用模型失败")
@@ -1490,12 +1558,23 @@ async def handle_text(client, room: MatrixRoom, event: RoomMessageText, names):
     if not text:
         return
 
+    # 说话权限：谁能和它聊。不在名单/被禁的人，静默不回（群里也按发送者判断）
+    rule = access_rule(event.sender)
+    if rule is not None and not rule.get("allowed"):
+        log.info("规则不放行 %s（mode=%s），静默不回", event.sender, rule.get("mode"))
+        return
+    hit = access_blocked_word(text, event.sender)
+    if hit:
+        log.info("命中「不提的话题」%r，硬拦不发请求（%s）", hit, event.sender)
+        await send_md(client, room.room_id, ACCESS_BLOCKED_REPLY)
+        return
+
     room_last_activity[room.room_id] = time.time()
     async with room_locks[room.room_id]:
         if text.startswith("!"):
             await handle_command(client, room, text)
         else:
-            await answer(client, room, text)
+            await answer(client, room, text, rule=rule)
 
 
 # ---------- 主动消息 ----------
@@ -1591,6 +1670,12 @@ def _shorten_proactive(text, limit=24):
 async def send_proactive(client, room):
     """给某个房间主动发一条消息；成功返回 True"""
     room_id = room.room_id
+    # 主动消息也要看规则：对面那个人要是关了「可以主动找他」，就不发
+    other = peer_user(room)
+    if other:
+        r = access_rule(other)
+        if r is not None and (not r.get("allowed") or not r.get("proactive")):
+            return False
     model = current_model(room_id)
     st = proactive_state.setdefault(room_id, {})
     recent = st.get("recent", [])

@@ -41,7 +41,7 @@ HS_YAML = BASE / "synapse-data" / "homeserver.yaml"
 LOGDIR = BASE / "logs"
 CONSOLE_LOG = LOGDIR / "console.log"
 
-VERSION = "0.3.0"
+VERSION = "0.6.0"
 
 OLLAMA = "http://127.0.0.1:11434"
 SYNAPSE = "http://127.0.0.1:8008"
@@ -876,6 +876,176 @@ async def reset_persona(authorization: str | None = Header(None)):
     return ok(data)
 
 
+
+# ---------- 对话规则：谁能和它说话、聊什么 ----------
+
+import access as access_rules  # noqa: E402  和机器人共用同一份读写逻辑
+
+DIRECTORY_TTL = 300.0
+_directory_cache = {"ts": 0.0, "data": None}
+
+
+def bot_user_id() -> str:
+    return env_of(BOT_ENV).get("USER_ID") or ("@ai:" + (root_env("SERVER_NAME") or "127.0.0.1"))
+
+
+async def _admin_json(path: str, params: dict | None = None):
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(SYNAPSE + path, params=params or {}, headers=admin_headers())
+    if r.status_code != 200:
+        raise HTTPException(400, "查询 Synapse 失败：%s" % r.text[:200])
+    return r.json()
+
+
+async def build_directory(force: bool = False) -> list:
+    """全服务器用户（带显示名）；按 5 分钟缓存，别每次刷新都打一遍。"""
+    now = time.time()
+    if not force and _directory_cache["data"] is not None and now - _directory_cache["ts"] < DIRECTORY_TTL:
+        return _directory_cache["data"]
+
+    users = []
+    start = 0
+    while True:
+        page = await _admin_json("/_synapse/admin/v2/users",
+                                 {"from": start, "limit": 100, "guests": "false"})
+        batch = page.get("users") or []
+        users.extend(batch)
+        start += len(batch)
+        if not batch or start >= int(page.get("total") or 0) or start >= 500:
+            break
+
+    bot_id = bot_user_id()
+    out = []
+    for u in users:
+        uid = u.get("name") or ""
+        if not uid or u.get("deactivated"):
+            continue
+        localpart = uid.split(":")[0].lstrip("@")
+        display = (u.get("displayname") or "").strip() or localpart
+        rooms = 0
+        try:
+            enc = uid.replace("%", "%25").replace("/", "%2F")
+            data = await _admin_json("/_synapse/admin/v1/users/%s/joined_rooms" % enc)
+            rooms = len(data.get("joined_rooms") or [])
+        except Exception:
+            rooms = 0
+        out.append({
+            "user_id": uid,
+            "display_name": display,
+            "avatar_url": u.get("avatar_url") or "",
+            "room_count": rooms,
+            "is_self": uid == access_rules.OWNER_USER,
+            "is_bot": uid == bot_id,
+        })
+    out.sort(key=lambda x: (not x["is_self"], x["display_name"].lower()))
+    _directory_cache["ts"] = now
+    _directory_cache["data"] = out
+    return out
+
+
+async def _require_known(uid: str, directory: list) -> dict:
+    for item in directory:
+        if item["user_id"] == uid:
+            return item
+    raise HTTPException(400, "没有这个用户：%s" % uid)
+
+
+def _access_payload(directory: list) -> dict:
+    cfg = access_rules.load()
+    names = {u["user_id"]: u["display_name"] for u in directory}
+    per_user = []
+    for rule in cfg["per_user"]:
+        item = dict(rule)
+        item["display_name"] = names.get(rule["user_id"]) or rule.get("display_name") or rule["user_id"].split(":")[0].lstrip("@")
+        per_user.append(item)
+    return {
+        "global": cfg["global"],
+        "per_user": per_user,
+        "owner": access_rules.OWNER_USER,
+        "summary": access_rules.summary(),
+        "modeLabels": access_rules.MODE_LABELS,
+    }
+
+
+@app.get("/api/directory/users")
+async def directory_users(authorization: str | None = Header(None), refresh: int = 0):
+    check_token(authorization)
+    data = await build_directory(force=bool(refresh))
+    return ok({"users": data, "total": len(data)})
+
+
+@app.get("/api/access")
+async def get_access(authorization: str | None = Header(None)):
+    check_token(authorization)
+    directory = await build_directory()
+    return ok(_access_payload(directory))
+
+
+@app.put("/api/access/global")
+async def set_access_global(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    body = body or {}
+    directory = await build_directory()
+    cfg = access_rules.load()
+    mode = (body.get("mode") or cfg["global"]["mode"]).strip()
+    if mode not in access_rules.MODES:
+        raise HTTPException(400, "模式只能是 everyone / whitelist / blacklist")
+    if "whitelist" in body:
+        for uid in body.get("whitelist") or []:
+            await _require_known(str(uid), directory)
+        cfg["global"]["whitelist"] = list(body.get("whitelist") or [])
+    if "blacklist" in body:
+        for uid in body.get("blacklist") or []:
+            await _require_known(str(uid), directory)
+        cfg["global"]["blacklist"] = list(body.get("blacklist") or [])
+    cfg["global"]["mode"] = mode
+    saved = access_rules.save(cfg)
+    log("对话规则：模式 %s，白名单 %d，黑名单 %d（%s）" % (
+        mode, len(saved["global"]["whitelist"]), len(saved["global"]["blacklist"]), access_rules.ACCESS_FILE))
+    return ok(_access_payload(directory))
+
+
+@app.put("/api/access/user/{user_id:path}")
+async def set_access_user(user_id: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    body = body or {}
+    directory = await build_directory()
+    known = await _require_known(user_id, directory)
+    cfg = access_rules.load()
+    rule = access_rules.find_user(cfg, user_id)
+    if rule is None:
+        rule = access_rules.default_rule(user_id)
+        cfg["per_user"].append(rule)
+    for key in ("enabled", "proactive", "voice", "stickers"):
+        if key in body:
+            rule[key] = bool(body[key])
+    for key in ("topics", "blocked_topics"):
+        if key in body:
+            rule[key] = [str(x).strip() for x in (body.get(key) or []) if str(x).strip()]
+    if "extra_prompt" in body:
+        rule["extra_prompt"] = str(body.get("extra_prompt") or "").strip()
+    rule["display_name"] = known["display_name"]
+    if user_id == access_rules.OWNER_USER and not rule["enabled"]:
+        raise HTTPException(400, "房主不能被禁止")
+    access_rules.save(cfg)
+    log("对话规则：更新 %s（enabled=%s topics=%s）" % (user_id, rule["enabled"], rule["topics"]))
+    return ok(_access_payload(directory))
+
+
+@app.delete("/api/access/user/{user_id:path}")
+async def delete_access_user(user_id: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    directory = await build_directory()
+    if user_id == access_rules.OWNER_USER:
+        raise HTTPException(400, "房主的规则不能删")
+    cfg = access_rules.load()
+    before = len(cfg["per_user"])
+    cfg["per_user"] = [r for r in cfg["per_user"] if r["user_id"] != user_id]
+    if len(cfg["per_user"]) == before:
+        raise HTTPException(404, "这个人没有单独规则：%s" % user_id)
+    access_rules.save(cfg)
+    log("对话规则：删除 %s 的规则" % user_id)
+    return ok(_access_payload(directory))
 
 @app.get("/api/users")
 async def users(authorization: str | None = Header(None), from_: int = 0, limit: int = 50):
