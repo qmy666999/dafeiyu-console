@@ -41,7 +41,7 @@ HS_YAML = BASE / "synapse-data" / "homeserver.yaml"
 LOGDIR = BASE / "logs"
 CONSOLE_LOG = LOGDIR / "console.log"
 
-VERSION = "0.6.0"
+VERSION = "0.8.0"
 
 OLLAMA = "http://127.0.0.1:11434"
 SYNAPSE = "http://127.0.0.1:8008"
@@ -1169,6 +1169,171 @@ async def set_window(body: dict, authorization: str | None = Header(None)):
     d = reg_state()
     d["synapseUp"] = up
     return ok(d)
+
+
+
+# ---------------------------------------------------------------- 管理：账号与群聊
+import admin_ops  # noqa: E402  Synapse 管理操作都收在那一个文件里
+
+
+def _admin_error(exc):
+    status = getattr(exc, "status", 400)
+    if status < 400 or status > 499:
+        status = 400
+    return HTTPException(status, str(exc))
+
+
+@app.get("/api/admin/health")
+async def admin_health(authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        data = await admin_ops._get("/_synapse/admin/v1/server_version")
+        return ok({"available": True, "synapse": data.get("server_version") or ""})
+    except admin_ops.AdminError as exc:
+        return ok({"available": False, "error": str(exc)})
+
+
+@app.get("/api/admin/users")
+async def admin_users(refresh: int = 0, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        rows = await admin_ops.users(force=bool(refresh))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+    return ok({"users": rows, "total": len(rows),
+               "suspicious": sum(1 for u in rows if u["suspicious"])})
+
+
+@app.get("/api/admin/users/{uid:path}")
+async def admin_user_detail(uid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.user_detail(uid))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/users/{uid:path}/password")
+async def admin_user_password(uid: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    password = str((body or {}).get("password") or "")
+    try:
+        return ok(await admin_ops.set_password(uid, password))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/users/{uid:path}/displayname")
+async def admin_user_displayname(uid: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.set_displayname(uid, str((body or {}).get("displayname") or "")))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/users/{uid:path}/admin")
+async def admin_user_admin(uid: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.set_admin(uid, bool((body or {}).get("admin"))))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/users/{uid:path}/disable")
+async def admin_user_disable(uid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.disable(uid))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/users/{uid:path}/enable")
+async def admin_user_enable(uid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.enable(uid))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.delete("/api/admin/users/{uid:path}")
+async def admin_user_delete(uid: str, confirm: str = "", authorization: str | None = Header(None)):
+    check_token(authorization)
+    if confirm.strip() != uid:
+        raise HTTPException(400, "确认文本对不上，没有删除（要原样输入 %s）" % uid)
+    try:
+        return ok(await admin_ops.delete_user(uid))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.get("/api/admin/rooms")
+async def admin_rooms(refresh: int = 0, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        rows = await admin_ops.rooms(force=bool(refresh))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+    return ok({"rooms": rows, "total": len(rows),
+               "suspicious": sum(1 for r in rows if r["suspicious"])})
+
+
+@app.get("/api/admin/rooms/{rid:path}")
+async def admin_room_detail(rid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.room_detail(rid))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/rooms/{rid:path}/kick")
+async def admin_room_kick(rid: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    member = str((body or {}).get("user_id") or "")
+    if not member:
+        raise HTTPException(400, "要踢谁？")
+    try:
+        return ok(await admin_ops.kick(rid, member))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/rooms/{rid:path}/name")
+async def admin_room_name(rid: str, body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.set_room_name(rid, str((body or {}).get("name") or "")))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.post("/api/admin/rooms/{rid:path}/purge")
+async def admin_room_purge(rid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(await admin_ops.purge_history(rid))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+
+
+@app.delete("/api/admin/rooms/{rid:path}")
+async def admin_room_delete(rid: str, confirm: str = "", authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        detail = await admin_ops.room_detail(rid)
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
+    want = detail.get("raw_name") or "(没有名字)"
+    if confirm.strip() not in (want, detail.get("name")):
+        raise HTTPException(400, "确认文本对不上，没有解散（要原样输入 %s）" % want)
+    try:
+        return ok(await admin_ops.delete_room(rid))
+    except admin_ops.AdminError as exc:
+        raise _admin_error(exc) from exc
 
 
 # ---------------------------------------------------------------- 启动

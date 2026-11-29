@@ -1,13 +1,16 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 
 import '../api/console.dart';
 import '../app_state.dart';
 import '../switching.dart';
 import '../widgets/ui.dart';
-import 'models.dart';
 import 'access.dart';
+import 'admin_rooms.dart';
+import 'admin_users.dart';
+import 'models.dart';
 import 'persona.dart';
 
 /// 首页（状态）：服务状态 + 当前模型 + 模型管理 + 机器信息 + 快捷操作，全在一块。
@@ -47,6 +50,21 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   /// 刷新途中又被要求刷新时置位，本轮结束后补刷一次。
   bool _refreshAgain = false;
 
+  /// 断线自愈：每 5 秒 ping 一次，连续失败 60 次后放宽到 15 秒。
+  Timer? _recoveryTimer;
+  int _retryIn = 0;
+  int _failStreak = 0;
+  bool _retrying = false;
+  bool _wasOffline = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+
+  /// 管理区块的计数（账号 / 群聊），拉不到就显示「点进去看看」。
+  int? _userCount;
+  int? _suspiciousUsers;
+  int? _roomCount;
+  int? _suspiciousRooms;
+  String? _adminError;
+
   final GlobalKey _modelsAnchor = GlobalKey();
   final GlobalKey<ModelsSectionState> _modelsState = GlobalKey<ModelsSectionState>();
 
@@ -58,12 +76,18 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     widget.switching.addListener(_onSwitchingChanged);
     _refreshAll();
     if (widget.active) _startTimer();
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((_) {
+      debugPrint('网络状态变了，立刻重试一次');
+      _retryNow();
+    });
   }
 
   @override
   void dispose() {
     widget.switching.removeListener(_onSwitchingChanged);
     _timer?.cancel();
+    _stopRecovery();
+    unawaited(_connectivitySub?.cancel());
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -75,8 +99,10 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     if (widget.active) {
       _startTimer();
       _refreshStatus(silent: true);
+      if (_wasOffline) _retryNow();
     } else {
       _stopTimer();
+      _pauseRecovery();
     }
   }
 
@@ -86,9 +112,11 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       if (widget.active) {
         _startTimer();
         _refreshStatus(silent: true);
+        if (_wasOffline) _retryNow();
       }
     } else {
       _stopTimer();
+      _pauseRecovery();
     }
   }
 
@@ -101,6 +129,80 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   void _stopTimer() {
     _timer?.cancel();
     _timer = null;
+  }
+
+  /// 掉线了：开始自动重试（不动 30 秒常规刷新，那是另一条线）。
+  void _goOffline(String message) {
+    final wasOffline = _wasOffline;
+    _wasOffline = true;
+    if (!wasOffline) {
+      debugPrint('进入断线自愈：$message');
+    }
+    if (_recoveryTimer == null && _retryIn == 0) {
+      _scheduleRecovery();
+    }
+  }
+
+  int get _retryInterval => _failStreak >= 60 ? 15 : 5;
+
+  void _scheduleRecovery() {
+    _recoveryTimer?.cancel();
+    _retryIn = _retryInterval;
+    if (mounted) setState(() {});
+    _recoveryTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_retryIn > 1) {
+        setState(() => _retryIn -= 1);
+      } else {
+        timer.cancel();
+        _recoveryTimer = null;
+        setState(() => _retryIn = 0);
+        _retryNow();
+      }
+    });
+  }
+
+  /// 暂停心跳（切到后台 / 切到别的 Tab），回来时再立刻重试一次。
+  void _pauseRecovery() {
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    if (mounted && _retryIn != 0) setState(() => _retryIn = 0);
+  }
+
+  void _stopRecovery() {
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _retryIn = 0;
+  }
+
+  /// 立刻试一次（单飞：正在试的时候再点不会叠加）。
+  Future<void> _retryNow() async {
+    if (_retrying) return;
+    _retrying = true;
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    if (mounted && _retryIn != 0) setState(() => _retryIn = 0);
+    try {
+      await widget.app.api.ping();
+      _failStreak = 0;
+      final recovered = _wasOffline;
+      _wasOffline = false;
+      _stopRecovery();
+      if (!mounted) return;
+      if (recovered) showCapsuleToast(context, '已恢复连接');
+      setState(() {});
+      await _refreshAll(silent: true);
+    } catch (e) {
+      debugPrint('重试仍然失败：$e');
+      _failStreak += 1;
+      if (!mounted) return;
+      _scheduleRecovery();
+    } finally {
+      _retrying = false;
+    }
   }
 
   /// 切换成功后立刻刷一次，让「大肥鱼正在用」和新模型对上。
@@ -137,10 +239,12 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       debugPrint('刷新状态失败：$e');
       if (!mounted) return;
       setState(() => _statusError = e.message);
+      _goOffline(e.message);
     } catch (e) {
       debugPrint('刷新状态失败（未知异常）：$e');
       if (!mounted) return;
       setState(() => _statusError = '刷新失败：$e');
+      _goOffline('$e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -186,6 +290,47 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     }
   }
 
+  /// 「管理」区块的计数：账号 / 群聊各多少个、多少疑似废弃。
+  Future<void> _refreshAdmin() async {
+    try {
+      final api = widget.app.api;
+      final users = await api.adminUsers();
+      final rooms = await api.adminRooms();
+      if (!mounted) return;
+      setState(() {
+        _userCount = users.length;
+        _suspiciousUsers = users.where((u) => u.suspicious).length;
+        _roomCount = rooms.length;
+        _suspiciousRooms = rooms.where((r) => r.suspicious).length;
+        _adminError = null;
+      });
+    } on ApiException catch (e) {
+      debugPrint('读管理计数失败：${e.message}');
+      if (!mounted) return;
+      setState(() => _adminError = e.message);
+    } catch (e) {
+      debugPrint('读管理计数失败（未知异常）：$e');
+      if (!mounted) return;
+      setState(() => _adminError = '$e');
+    }
+  }
+
+  Future<void> _openAdminUsers() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => AdminUsersPage(api: widget.app.api)),
+    );
+    if (!mounted) return;
+    await _refreshAdmin();
+  }
+
+  Future<void> _openAdminRooms() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => AdminRoomsPage(api: widget.app.api)),
+    );
+    if (!mounted) return;
+    await _refreshAdmin();
+  }
+
   /// 下拉 / 右上 ⟳：全部区块一起刷。
   Future<void> _refreshAll({bool silent = false}) async {
     if (_busy) {
@@ -194,12 +339,16 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     }
     _busy = true;
     try {
+      // 首屏只抢这几样：服务状态、性格字数、模型列表。
       await Future.wait<void>(<Future<void>>[
         _refreshStatus(silent: silent),
         _refreshPersona(),
-        _refreshAccess(),
         _modelsState.currentState?.reload(silent: true) ?? Future<void>.value(),
       ]);
+      // 对话规则和管理计数放后面单独拉：管理接口要逐个问 Synapse（5–8 秒），
+      // 跟首屏挤在一起会把其他请求挤到超时，状态页就整片「读不到」。
+      unawaited(_refreshAccess());
+      unawaited(_refreshAdmin());
     } finally {
       _busy = false;
       if (_refreshAgain) {
@@ -274,11 +423,16 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                   if (_statusError != null)
                     SectionError(
                       message: _statusError!,
-                      onRetry: () => _refreshAll(),
+                      onRetry: () => _retryNow(),
                       title: '服务状态没读到',
+                      countdown: _retryIn > 0 ? _retryIn : null,
+                      retryLabel: '立即重试',
                     )
                   else
                     _servicesCard(status),
+                  const SizedBox(height: 18),
+                  SectionLabel('管理'),
+                  _adminCard(),
                   const SizedBox(height: 18),
                   SectionLabel(
                     '大肥鱼正在用',
@@ -339,6 +493,51 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _adminCard() {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    String userSub;
+    if (_adminError != null) {
+      userSub = '读不到 · 点进去重试';
+    } else if (_userCount == null) {
+      userSub = '正在读…';
+    } else {
+      userSub = '$_userCount 个用户 · $_suspiciousUsers 个疑似废弃';
+    }
+    String roomSub;
+    if (_adminError != null) {
+      roomSub = '读不到 · 点进去重试';
+    } else if (_roomCount == null) {
+      roomSub = '正在读…';
+    } else {
+      roomSub = '$_roomCount 个房间 · $_suspiciousRooms 个疑似废弃';
+    }
+    final bad = _adminError != null;
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      child: Column(
+        children: <Widget>[
+          ListTile(
+            leading: Icon(Icons.people_alt_rounded,
+                color: bad ? scheme.error : scheme.primary),
+            title: const Text('账号管理'),
+            subtitle: Text(userSub, style: TextStyle(color: bad ? scheme.error : null)),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: _openAdminUsers,
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
+            leading: Icon(Icons.forum_rounded, color: bad ? scheme.error : scheme.primary),
+            title: const Text('群聊管理'),
+            subtitle: Text(roomSub, style: TextStyle(color: bad ? scheme.error : null)),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: _openAdminRooms,
           ),
         ],
       ),

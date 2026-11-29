@@ -4,7 +4,7 @@
 
 Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制台后端。
 
-当前版本：**0.6.0 (8)**
+当前版本：**0.8.0 (10)**
 
 仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
 下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
@@ -25,7 +25,7 @@ dafeiyu-console/
 │   │   ├── app_state.dart      服务器地址 + Token
 │   │   ├── appearance.dart     明暗模式、主题色
 │   │   └── main.dart
-│   ├── test/            21 条测试
+│   ├── test/            25 条测试
 │   └── pubspec.yaml
 ├── backend/
 │   ├── console.py       控制台后端（FastAPI，默认 0.0.0.0:9200）
@@ -65,7 +65,7 @@ keyPassword=***
 出正式包后复制成两个名字，中文名给用户看、ASCII 名传服务器：
 
 ```powershell
-$v = "0.6.0"
+$v = "0.8.0"
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\大肥鱼服务器-v$v.apk"
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\dafeiyu-console-v$v.apk"
@@ -243,3 +243,23 @@ HTTP 错误还会带上响应片段，方便一眼看出是不是打到了别的
 ## License
 
 MIT，见 [LICENSE](LICENSE)。
+
+## 断线自动恢复
+
+网络一断，状态页不会停在那儿等死：
+
+- 失败后每 5 秒打一次 `GET /api/ping`（不需要 token），通了立刻把所有数据重新拉一遍；
+- 手机换网 / 回到前台会马上补试一次；
+- 错误卡片上会显示「正在自动重试…（N 秒后）」，数字真的在倒数；点「立即重试」立刻重来并重置倒计时；
+- 连不上满 5 分钟后放宽到 15 秒一次，文案跟着变；
+- 恢复成功弹一个短胶囊「已恢复连接」，不弹框。
+
+## 账号与群聊管理
+
+状态页「服务」下面有一块「管理」：
+
+- **账号管理**：13 个用户按「房间数 / 消息数 / 最后活跃」列出来，自动标「疑似废弃」；点进去能重置密码、改显示名、设管理员、禁用、恢复、删除。
+- **群聊管理**：房间按人数和消息数排序，自动标「疑似废弃」（没人、没消息、只有一个人、90 天没消息、名字乱码）；点进去能踢人、改名、清空历史、解散。
+- 房主受保护：后端直接拒绝禁用/删除房主，也拒绝把房主踢出房间或取消管理员。
+- 删除账号和解散房间都要在弹窗里手动输入 user id / 房间名，确认文本对不上后端也不干；每次危险操作都会往 `logs/admin-audit.log` 追加一行。
+- 数据来自 Synapse 管理 API + 本地 SQLite 只读统计，`admin_ops.py` / `synapse_stats.py` / `sync_admin_db.py` 都在 `backend/` 里。

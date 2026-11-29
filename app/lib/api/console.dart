@@ -386,6 +386,107 @@ class ApiClient {
     }
     return AccessInfo.fromJson(_dataMap(_decode(response, uri)));
   }
+
+  // ---------- 管理：账号 / 群聊 ----------
+
+  Future<List<AdminUser>> adminUsers({bool refresh = false}) async {
+    // 管理接口要逐个问 Synapse，首次 5–8 秒，用长超时
+    final body = await _get('/api/admin/users?refresh=${refresh ? 1 : 0}', actionTimeout);
+    final data = _dataMap(body);
+    return <AdminUser>[
+      for (final row in (data['users'] as List<dynamic>? ?? const <dynamic>[]))
+        AdminUser.fromJson(row as Map<String, dynamic>),
+    ];
+  }
+
+  Future<AdminUserDetail> adminUserDetail(String userId) async {
+    final body = await _get('/api/admin/users/${_enc(userId)}', readTimeout);
+    return AdminUserDetail.fromJson(_dataMap(body));
+  }
+
+  Future<void> adminSetPassword(String userId, String password) async {
+    await _post('/api/admin/users/${_enc(userId)}/password',
+        <String, dynamic>{'password': password}, actionTimeout);
+  }
+
+  Future<void> adminSetDisplayname(String userId, String displayname) async {
+    await _post('/api/admin/users/${_enc(userId)}/displayname',
+        <String, dynamic>{'displayname': displayname}, actionTimeout);
+  }
+
+  Future<void> adminSetAdmin(String userId, bool admin) async {
+    await _post('/api/admin/users/${_enc(userId)}/admin',
+        <String, dynamic>{'admin': admin}, actionTimeout);
+  }
+
+  Future<void> adminDisable(String userId) async {
+    await _post('/api/admin/users/${_enc(userId)}/disable', const <String, dynamic>{}, actionTimeout);
+  }
+
+  Future<void> adminEnable(String userId) async {
+    await _post('/api/admin/users/${_enc(userId)}/enable', const <String, dynamic>{}, actionTimeout);
+  }
+
+  Future<void> adminDeleteUser(String userId) async {
+    await _delete('/api/admin/users/${_enc(userId)}?confirm=${_enc(userId)}', actionTimeout);
+  }
+
+  Future<List<AdminRoom>> adminRooms({bool refresh = false}) async {
+    final body = await _get('/api/admin/rooms?refresh=${refresh ? 1 : 0}', actionTimeout);
+    final data = _dataMap(body);
+    return <AdminRoom>[
+      for (final row in (data['rooms'] as List<dynamic>? ?? const <dynamic>[]))
+        AdminRoom.fromJson(row as Map<String, dynamic>),
+    ];
+  }
+
+  Future<AdminRoomDetail> adminRoomDetail(String roomId) async {
+    final body = await _get('/api/admin/rooms/${_enc(roomId)}', readTimeout);
+    return AdminRoomDetail.fromJson(_dataMap(body));
+  }
+
+  Future<void> adminKick(String roomId, String userId) async {
+    await _post('/api/admin/rooms/${_enc(roomId)}/kick',
+        <String, dynamic>{'user_id': userId}, actionTimeout);
+  }
+
+  Future<void> adminRenameRoom(String roomId, String name) async {
+    await _post('/api/admin/rooms/${_enc(roomId)}/name', <String, dynamic>{'name': name}, actionTimeout);
+  }
+
+  Future<void> adminPurgeRoom(String roomId) async {
+    await _post('/api/admin/rooms/${_enc(roomId)}/purge', const <String, dynamic>{}, actionTimeout);
+  }
+
+  Future<void> adminDeleteRoom(String roomId, String confirm) async {
+    await _delete('/api/admin/rooms/${_enc(roomId)}?confirm=${_enc(confirm)}', actionTimeout);
+  }
+
+  /// 管理接口在这个后端上到底能不能用（Synapse 版本不够 / token 不对时返回 false）。
+  Future<bool> adminAvailable() async {
+    try {
+      final body = await _get('/api/admin/health', readTimeout);
+      return _dataMap(body)['available'] == true;
+    } on ApiException {
+      return false;
+    }
+  }
+
+  String _enc(String value) => Uri.encodeComponent(value);
+
+  Future<Map<String, dynamic>> _delete(String path, Duration timeout) async {
+    final uri = _uri(path);
+    try {
+      final response = await _client.delete(uri, headers: _headers).timeout(timeout);
+      return _decode(response, uri);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      debugPrint('DELETE $uri 失败: $e');
+      throw ApiException(describeNetworkError(e, uri));
+    }
+  }
+
   Future<Map<String, dynamic>> _get(String path, Duration timeout) async {
     final uri = _uri(path);
     try {

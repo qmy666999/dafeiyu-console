@@ -2,6 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+/// 从列表页回到上一页后，顺手把列表刷一遍（不 await，避免忘记）。
+void reloadSoon(State<StatefulWidget> host, Future<void> Function({bool silent}) reload) {
+  if (!host.mounted) return;
+  unawaited(reload(silent: true));
+}
+
+
+
 const Duration kToastDuration = Duration(milliseconds: 2400);
 
 /// 胶囊形状的轻提示，替代 SnackBar。
@@ -253,11 +261,17 @@ class SectionError extends StatelessWidget {
     required this.message,
     required this.onRetry,
     this.title = '这一块没读到',
+    this.countdown,
+    this.retryLabel = '重试',
   });
 
   final String message;
   final VoidCallback onRetry;
   final String title;
+
+  /// 不为空时显示「正在自动重试…（N 秒后）」，由调用方每秒刷新这个数字。
+  final int? countdown;
+  final String retryLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -287,6 +301,13 @@ class SectionError extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
+                  if (countdown != null) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      '正在自动重试…（$countdown 秒后）',
+                      style: textTheme.bodySmall?.copyWith(color: scheme.onErrorContainer),
+                    ),
+                  ],
                   const SizedBox(height: 2),
                   SelectableText(
                     message,
@@ -302,7 +323,7 @@ class SectionError extends StatelessWidget {
             TextButton(
               onPressed: onRetry,
               style: TextButton.styleFrom(foregroundColor: scheme.onErrorContainer),
-              child: const Text('重试'),
+                          child: Text(retryLabel),
             ),
           ],
         ),

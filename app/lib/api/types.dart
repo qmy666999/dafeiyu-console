@@ -588,3 +588,257 @@ class AccessInfo {
 
   bool isOwner(String userId) => owner.isNotEmpty && userId == owner;
 }
+
+int? _int(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
+}
+
+List<String> _strings(Object? value) {
+  if (value is List) {
+    return <String>[for (final v in value) if (v != null) '$v'];
+  }
+  return const <String>[];
+}
+// ---------- 管理：账号 / 群聊 ----------
+
+String _short(String uid) {
+  final local = uid.split(':').first;
+  return local.startsWith('@') ? local : '@$local';
+}
+
+/// 管理接口里的一行账号。
+class AdminUser {
+  const AdminUser({
+    required this.userId,
+    required this.displayName,
+    required this.roomCount,
+    required this.messageCount,
+    required this.lastSeenAt,
+    required this.lastSeenDays,
+    required this.createdAt,
+    required this.isOwner,
+    required this.isBot,
+    required this.isAdmin,
+    required this.deactivated,
+    required this.flags,
+    required this.suspicious,
+  });
+
+  final String userId;
+  final String displayName;
+  final int roomCount;
+  final int? messageCount;
+  final String? lastSeenAt;
+  final int? lastSeenDays;
+  final String? createdAt;
+  final bool isOwner;
+  final bool isBot;
+  final bool isAdmin;
+  final bool deactivated;
+  final List<String> flags;
+  final bool suspicious;
+
+  String get shortId => _short(userId);
+  String get initial => displayName.isEmpty ? '?' : displayName.substring(0, 1);
+
+  String get meta {
+    final bits = <String>['$roomCount 个房间'];
+    if (messageCount != null) bits.add('$messageCount 条消息');
+    if (lastSeenDays == null) {
+      bits.add('从未登录');
+    } else if (lastSeenDays == 0) {
+      bits.add('今天活跃');
+    } else {
+      bits.add('$lastSeenDays 天前活跃');
+    }
+    return bits.join(' · ');
+  }
+
+  factory AdminUser.fromJson(Map<String, dynamic> d) => AdminUser(
+        userId: '${d['user_id'] ?? ''}',
+        displayName: '${d['display_name'] ?? ''}',
+        roomCount: _int(d['room_count']) ?? 0,
+        messageCount: _int(d['message_count']),
+        lastSeenAt: d['last_seen_at'] as String?,
+        lastSeenDays: _int(d['last_seen_days']),
+        createdAt: d['created_at'] as String?,
+        isOwner: d['is_owner'] == true,
+        isBot: d['is_bot'] == true,
+        isAdmin: d['is_admin'] == true,
+        deactivated: d['deactivated'] == true,
+        flags: _strings(d['flags']),
+        suspicious: d['suspicious'] == true,
+      );
+}
+
+/// 账号详情：列表字段 + 注册时间 / 是否管理员这些。
+class AdminUserDetail extends AdminUser {
+  const AdminUserDetail({
+    required super.userId,
+    required super.displayName,
+    required super.roomCount,
+    required super.messageCount,
+    required super.lastSeenAt,
+    required super.lastSeenDays,
+    required super.createdAt,
+    required super.isOwner,
+    required super.isBot,
+    required super.isAdmin,
+    required super.deactivated,
+    required super.flags,
+    required super.suspicious,
+    required this.threepids,
+  });
+
+  final List<String> threepids;
+
+  factory AdminUserDetail.fromJson(Map<String, dynamic> d) => AdminUserDetail(
+        userId: '${d['user_id'] ?? ''}',
+        displayName: '${d['display_name'] ?? ''}',
+        roomCount: _int(d['room_count']) ?? 0,
+        messageCount: _int(d['message_count']),
+        lastSeenAt: d['last_seen_at'] as String?,
+        lastSeenDays: _int(d['last_seen_days']),
+        createdAt: d['created_at'] as String?,
+        isOwner: d['is_owner'] == true,
+        isBot: d['is_bot'] == true,
+        isAdmin: d['is_admin'] == true,
+        deactivated: d['deactivated'] == true,
+        flags: _strings(d['flags']),
+        suspicious: d['suspicious'] == true,
+        threepids: _strings(d['threepids']),
+      );
+}
+
+/// 管理接口里的一行群聊。
+class AdminRoom {
+  const AdminRoom({
+    required this.roomId,
+    required this.name,
+    required this.members,
+    required this.messages,
+    required this.mediaCount,
+    required this.lastMessageAt,
+    required this.creator,
+    required this.flags,
+    required this.suspicious,
+  });
+
+  final String roomId;
+  final String name;
+  final int members;
+  final int? messages;
+  final int? mediaCount;
+  final String? lastMessageAt;
+  final String? creator;
+  final List<String> flags;
+  final bool suspicious;
+
+  String get meta {
+    final bits = <String>['$members 人'];
+    if (messages != null) bits.add('$messages 条消息');
+    bits.add(lastMessageAt == null ? '没有消息' : '最后 $lastMessageAt');
+    return bits.join(' · ');
+  }
+
+  factory AdminRoom.fromJson(Map<String, dynamic> d) => AdminRoom(
+        roomId: '${d['room_id'] ?? ''}',
+        name: '${d['name'] ?? ''}',
+        members: _int(d['members']) ?? 0,
+        messages: _int(d['messages']),
+        mediaCount: _int(d['media_count']),
+        lastMessageAt: d['last_message_at'] as String?,
+        creator: d['creator'] as String?,
+        flags: _strings(d['flags']),
+        suspicious: d['suspicious'] == true,
+      );
+
+  /// `!abcdef:server` 里取 `!abcdef`，列表和兜底名字都用它。
+  String get shortId {
+    final withoutServer = roomId.split(':').first;
+    if (withoutServer.length <= 12) return withoutServer;
+    return withoutServer.substring(0, 12);
+  }
+
+  /// 没有名字的房间用 id 片段顶上，列表里不至于一排「（没有名字）」。
+  String get title {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || trimmed.contains('没有名字')) return shortId;
+    return trimmed;
+  }
+
+  /// 列表排序用：有名字的排前面，再按人数、消息数。
+  int get sortRank => (name.trim().isEmpty || name.trim().contains('没有名字')) ? 1 : 0;
+
+}
+
+class RoomMember {
+  const RoomMember({required this.userId, required this.displayName, required this.isOwner, required this.isBot});
+
+  final String userId;
+  final String displayName;
+  final bool isOwner;
+  final bool isBot;
+
+  String get shortId => _short(userId);
+
+  factory RoomMember.fromJson(Map<String, dynamic> d) => RoomMember(
+        userId: '${d['user_id'] ?? ''}',
+        displayName: '${d['display_name'] ?? ''}',
+        isOwner: d['is_owner'] == true,
+        isBot: d['is_bot'] == true,
+      );
+}
+
+class AdminRoomDetail extends AdminRoom {
+  const AdminRoomDetail({
+    required super.roomId,
+    required super.name,
+    required super.members,
+    required super.messages,
+    required super.mediaCount,
+    required super.lastMessageAt,
+    required super.creator,
+    required super.flags,
+    required super.suspicious,
+    required this.rawName,
+    required this.memberList,
+    required this.mediaBytes,
+    required this.createdAt,
+  });
+
+  final String rawName;
+  final List<RoomMember> memberList;
+  final int? mediaBytes;
+  final String? createdAt;
+
+  String get freeEstimate {
+    if (mediaBytes != null && mediaBytes! > 0) {
+      final mb = mediaBytes! / (1024 * 1024);
+      return '约 ${mb.toStringAsFixed(1)} MB';
+    }
+    return '无法估算';
+  }
+
+  factory AdminRoomDetail.fromJson(Map<String, dynamic> d) => AdminRoomDetail(
+        roomId: '${d['room_id'] ?? ''}',
+        name: '${d['name'] ?? ''}',
+        members: _int(d['members']) ?? 0,
+        messages: _int(d['messages']),
+        mediaCount: _int(d['media_count']),
+        lastMessageAt: d['last_message_at'] as String?,
+        creator: d['creator'] as String?,
+        flags: _strings(d['flags']),
+        suspicious: d['suspicious'] == true,
+        rawName: '${d['raw_name'] ?? ''}',
+        memberList: <RoomMember>[
+          for (final m in (d['member_list'] as List<dynamic>? ?? const <dynamic>[]))
+            RoomMember.fromJson(m as Map<String, dynamic>),
+        ],
+        mediaBytes: _int(d['media_bytes']),
+        createdAt: d['created_at'] as String?,
+      );
+}

@@ -22,15 +22,15 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '大肥鱼控制台',
       packageName: 'chat.dafeiyu.console',
-      version: '0.6.0',
-      buildNumber: '8',
+      version: '0.8.0',
+      buildNumber: '10',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final app = AppState();
     await app.load();
-    expect(app.appVersion, '0.6.0 (8)');
-    expect(app.appVersionLabel, '0.6.0 (8)');
+    expect(app.appVersion, '0.8.0 (10)');
+    expect(app.appVersionLabel, '0.8.0 (10)');
   });
 
   test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {
@@ -326,4 +326,79 @@ void main() {
       expect(rule.summary, '允许 · 只聊 技术/工作');
     });
   });
-}
+
+  group('管理', () {
+    test('AdminUser 解析：显示名、房间数、废弃标记、摘要', () {
+      final user = AdminUser.fromJson(<String, dynamic>{
+        'user_id': '@qzr:qmypc.tail7337aa.ts.net',
+        'display_name': 'QZRU',
+        'room_count': 3,
+        'message_count': 12,
+        'last_seen_at': '2026-11-01 10:00',
+        'last_seen_days': 28,
+        'created_at': '2026-10-01 09:00',
+        'is_owner': false,
+        'is_bot': false,
+        'is_admin': false,
+        'deactivated': false,
+        'flags': <String>['60 天没活跃'],
+        'suspicious': false,
+      });
+      expect(user.shortId, '@qzr');
+      expect(user.initial, 'Q');
+      expect(user.meta, '3 个房间 · 12 条消息 · 28 天前活跃');
+      expect(user.suspicious, isFalse);
+    });
+
+    test('AdminUser 从未登录时摘要写「从未登录」，消息数缺失不炸', () {
+      final user = AdminUser.fromJson(<String, dynamic>{
+        'user_id': '@nobody:qmypc.tail7337aa.ts.net',
+        'display_name': '',
+        'room_count': 0,
+        'last_seen_days': null,
+      });
+      expect(user.displayName, '');
+      expect(user.initial, '?');
+      expect(user.meta, '0 个房间 · 从未登录');
+    });
+
+    test('AdminRoomDetail 解析成员、媒体数与释放空间', () {
+      final room = AdminRoomDetail.fromJson(<String, dynamic>{
+        'room_id': '!a:qmypc.tail7337aa.ts.net',
+        'name': '老群',
+        'raw_name': '老群',
+        'members': 2,
+        'messages': 40,
+        'media_count': 3,
+        'media_bytes': 3 * 1024 * 1024,
+        'last_message_at': '2026-01-01 12:00',
+        'creator': '@me:qmypc.tail7337aa.ts.net',
+        'flags': <String>['90 天没消息'],
+        'suspicious': true,
+        'member_list': <Map<String, dynamic>>[
+          {'user_id': '@me:qmypc.tail7337aa.ts.net', 'display_name': 'QMY', 'is_owner': true, 'is_bot': false},
+          {'user_id': '@qzr:qmypc.tail7337aa.ts.net', 'display_name': 'QZRU', 'is_owner': false, 'is_bot': false},
+        ],
+      });
+      expect(room.memberList.length, 2);
+      expect(room.memberList.first.isOwner, isTrue);
+      expect(room.freeEstimate, '约 3.0 MB');
+      expect(room.meta, '2 人 · 40 条消息 · 最后 2026-01-01 12:00');
+    });
+
+    test('算不出媒体字节时写「无法估算」', () {
+      final room = AdminRoomDetail.fromJson(<String, dynamic>{
+        'room_id': '!b:qmypc.tail7337aa.ts.net',
+        'name': '空房间',
+        'members': 1,
+        'messages': 0,
+        'media_count': null,
+        'media_bytes': null,
+        'flags': <String>['没有消息', '只有一个人'],
+        'suspicious': true,
+        'member_list': const <Map<String, dynamic>>[],
+      });
+      expect(room.freeEstimate, '无法估算');
+      expect(room.suspicious, isTrue);
+    });
+  });}

@@ -50,3 +50,4 @@ persona.md.tmp
 # 对话规则（含真实用户 id，不进库；样例见 backend/access_rules.example.json）
 access_rules.json
 backend/access_rules.json
+deleted-users.json
