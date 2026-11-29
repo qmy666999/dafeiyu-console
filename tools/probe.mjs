@@ -90,6 +90,17 @@ for (const action of actions) {
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(outDir, arg), Buffer.from(data, 'base64'));
     console.log('shot', arg);
+  } else if (verb === 'wheel') {
+    const dy = Number(arg);
+    await send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x: 206,
+      y: 600,
+      deltaX: 0,
+      deltaY: dy,
+    });
+    await sleep(700);
+    console.log('wheel', dy);
   } else if (verb === 'media') {
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: arg }] });
     console.log('media', arg);

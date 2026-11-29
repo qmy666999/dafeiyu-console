@@ -1,13 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../api/console.dart';
 import '../app_state.dart';
 import '../switching.dart';
 import '../widgets/ui.dart';
+import 'models.dart';
+import 'persona.dart';
 
+/// 首页（状态）：服务状态 + 当前模型 + 模型管理 + 机器信息 + 快捷操作，全在一块。
+///
+/// 每个区块自己加载、自己显示错误——某一块挂了只影响那一块，不会整页红屏。
 class StatusPage extends StatefulWidget {
   const StatusPage({
     super.key,
@@ -27,8 +31,11 @@ class StatusPage extends StatefulWidget {
 class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   AppStatus? _status;
   BotInfo? _bot;
-  String? _error;
+  PersonaInfo? _persona;
+  String? _statusError;
+  String? _personaError;
   DateTime? _updatedAt;
+
   bool _loading = false;
   bool _busy = false;
   Timer? _timer;
@@ -37,25 +44,20 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   /// 刷新途中又被要求刷新时置位，本轮结束后补刷一次。
   bool _refreshAgain = false;
 
+  final GlobalKey _modelsAnchor = GlobalKey();
+  final GlobalKey<ModelsSectionState> _modelsState = GlobalKey<ModelsSectionState>();
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _seenSwitches = widget.switching.doneCount;
     widget.switching.addListener(_onSwitchingChanged);
-    _refresh();
+    _refreshAll();
     if (widget.active) _startTimer();
   }
 
-  /// 切换成功后立刻刷新一次，让「模型」那行马上换成新模型。
-  void _onSwitchingChanged() {
-    if (!mounted) return;
-    final done = widget.switching.doneCount;
-    if (done == _seenSwitches) return;
-    _seenSwitches = done;
-    debugPrint('切换完成，刷新状态页');
-    _refresh(silent: true);
-  }  @override
+  @override
   void dispose() {
     widget.switching.removeListener(_onSwitchingChanged);
     _timer?.cancel();
@@ -69,7 +71,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     if (widget.active == oldWidget.active) return;
     if (widget.active) {
       _startTimer();
-      _refresh(silent: true);
+      _refreshStatus(silent: true);
     } else {
       _stopTimer();
     }
@@ -80,7 +82,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       if (widget.active) {
         _startTimer();
-        _refresh(silent: true);
+        _refreshStatus(silent: true);
       }
     } else {
       _stopTimer();
@@ -89,7 +91,8 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
 
   void _startTimer() {
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _refresh(silent: true));
+    // 30 秒只刷状态接口：模型列表不会自己变，别每次都拉全量
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _refreshStatus(silent: true));
   }
 
   void _stopTimer() {
@@ -97,16 +100,20 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     _timer = null;
   }
 
-  Future<void> _refresh({bool silent = false}) async {
-    if (_busy) {
-      // 正在刷的时候又要求刷新（比如切换刚完成）→ 这一轮结束再补一次，别丢掉
-      _refreshAgain = true;
-      return;
-    }
-    _busy = true;
-    if (!silent && mounted) {
-      setState(() => _loading = true);
-    }
+  /// 切换成功后立刻刷一次，让「大肥鱼正在用」和新模型对上。
+  void _onSwitchingChanged() {
+    if (!mounted) return;
+    final done = widget.switching.doneCount;
+    if (done == _seenSwitches) return;
+    _seenSwitches = done;
+    debugPrint('切换完成，刷新状态页');
+    _refreshStatus(silent: true);
+    unawaited(_modelsState.currentState?.reload(silent: true));
+  }
+
+  /// 服务 + 当前模型（快，先出）。
+  Future<void> _refreshStatus({bool silent = false}) async {
+    if (!silent && mounted) setState(() => _loading = true);
     try {
       final api = widget.app.api;
       final status = await api.status();
@@ -120,27 +127,81 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       setState(() {
         _status = status;
         if (bot != null) _bot = bot;
-        _error = null;
+        _statusError = null;
         _updatedAt = DateTime.now();
       });
     } on ApiException catch (e) {
       debugPrint('刷新状态失败：$e');
       if (!mounted) return;
-      setState(() => _error = e.message);
+      setState(() => _statusError = e.message);
     } catch (e) {
       debugPrint('刷新状态失败（未知异常）：$e');
       if (!mounted) return;
-      setState(() => _error = '刷新失败：$e');
+      setState(() => _statusError = '刷新失败：$e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// 性格字数（单独一个接口，失败也不影响别的区块）。
+  Future<void> _refreshPersona() async {
+    try {
+      final info = await widget.app.api.persona();
+      if (!mounted) return;
+      setState(() {
+        _persona = info;
+        _personaError = null;
+      });
+    } on ApiException catch (e) {
+      debugPrint('读取性格字数失败：$e');
+      if (!mounted) return;
+      setState(() => _personaError = e.message);
+    } catch (e) {
+      debugPrint('读取性格字数失败（未知异常）：$e');
+      if (!mounted) return;
+      setState(() => _personaError = '读取失败：$e');
+    }
+  }
+
+  /// 下拉 / 右上 ⟳：全部区块一起刷。
+  Future<void> _refreshAll({bool silent = false}) async {
+    if (_busy) {
+      _refreshAgain = true;
+      return;
+    }
+    _busy = true;
+    try {
+      await Future.wait<void>(<Future<void>>[
+        _refreshStatus(silent: silent),
+        _refreshPersona(),
+        _modelsState.currentState?.reload(silent: true) ?? Future<void>.value(),
+      ]);
     } finally {
       _busy = false;
-      if (mounted) {
-        setState(() => _loading = false);
-      }
       if (_refreshAgain) {
         _refreshAgain = false;
-        unawaited(_refresh(silent: true));
+        unawaited(_refreshAll(silent: true));
       }
     }
+  }
+
+  Future<void> _openPersona() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => PersonaPage(app: widget.app)),
+    );
+    if (!mounted) return;
+    await _refreshPersona();
+  }
+
+  Future<void> _jumpToModels() async {
+    final ctx = _modelsAnchor.currentContext;
+    if (ctx == null) return;
+    await Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      alignment: 0.02,
+    );
   }
 
   @override
@@ -155,7 +216,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
         '状态',
         actions: <Widget>[
           IconButton(
-            onPressed: _loading ? null : () => _refresh(),
+            onPressed: _loading ? null : () => _refreshAll(),
             tooltip: '刷新',
             icon: _loading
                 ? const SizedBox(
@@ -172,16 +233,44 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
           SwitchingBar(state: widget.switching),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: () => _refresh(silent: true),
+              onRefresh: () => _refreshAll(silent: true),
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
                 children: <Widget>[
-                  if (_error != null)
-                    ErrorCard(message: _error!, onRetry: () => _refresh()),
                   const SectionLabel('服务'),
-                  _servicesCard(status),
-                  const SizedBox(height: 8),
+                  if (_statusError != null)
+                    SectionError(
+                      message: _statusError!,
+                      onRetry: () => _refreshAll(),
+                      title: '服务状态没读到',
+                    )
+                  else
+                    _servicesCard(status),
+                  const SizedBox(height: 18),
+                  SectionLabel(
+                    '大肥鱼正在用',
+                    trailing: status == null || _bot == null
+                        ? null
+                        : Text(
+                            _updatedAt == null ? '' : '更新于 ${_clock(_updatedAt!)}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                  ),
+                  _currentModelCard(status),
+                  const SizedBox(height: 18),
+                  KeyedSubtree(
+                    key: _modelsAnchor,
+                    child: ModelsSection(
+                      key: _modelsState,
+                      app: widget.app,
+                      switching: widget.switching,
+                      active: widget.active,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
                   SectionLabel(
                     '这台机器',
                     trailing: _updatedAt == null
@@ -193,31 +282,23 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                             ),
                           ),
                   ),
-                  _machineCard(status),
+                  if (_statusError != null)
+                    const EmptyCard(text: '还没拿到这台机器的数据')
+                  else
+                    _machineCard(status),
                   const SizedBox(height: 20),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _busy ? null : _restartBot,
-                          icon: const Icon(Icons.restart_alt_rounded),
-                          label: const Text('重启大肥鱼'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: _showMoreSheet,
-                          icon: const Icon(Icons.more_horiz_rounded),
-                          label: const Text('更多'),
-                        ),
-                      ),
-                    ],
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _busy ? null : _restartBot,
+                      icon: const Icon(Icons.restart_alt_rounded),
+                      label: const Text('重启大肥鱼'),
+                    ),
                   ),
                   const SizedBox(height: 14),
                   Center(
                     child: Text(
-                      status == null ? '还没有数据，下拉刷新试试' : '每 30 秒自动刷新 · 切到后台会暂停',
+                      status == null ? '还没有数据，下拉刷新试试' : '每 30 秒自动刷新服务状态 · 切到后台会暂停',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -232,14 +313,98 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     );
   }
 
+  /// 「大肥鱼正在用」：供应商 · 模型 + 位置 / 看图 + [换]。
+  Widget _currentModelCard(AppStatus? status) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    final providerName = status?.modelProviderName ?? _bot?.providerName;
+    final modelName = status?.modelName ?? _bot?.model;
+    final kind = status?.modelKind ?? _bot?.providerKind;
+    final vision = status?.modelVision ?? _bot?.vision;
+    final isCloud = kind == '云端';
+    final loaded = providerName != null && modelName != null;
+
+    return Card.filled(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: scheme.primaryContainer,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(Icons.smart_toy_rounded, color: scheme.onPrimaryContainer),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    loaded ? '$providerName · $modelName' : '还没读到当前模型',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: <Widget>[
+                      if (isCloud) ...<Widget>[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: scheme.secondaryContainer,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '云端',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Flexible(
+                        child: Text(
+                          <String>[
+                            kind ?? '未知位置',
+                            if (vision != null) (vision ? '支持看图' : '不支持看图'),
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            FilledButton.tonal(
+              onPressed: _jumpToModels,
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+              ),
+              child: const Text('换'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _servicesCard(AppStatus? status) {
     final scheme = Theme.of(context).colorScheme;
-    final botModel = _bot?.model;
-    final providerName = status?.modelProviderName ?? _bot?.providerName ?? '本机 Ollama';
-    final modelName = status?.modelName ?? botModel;
-    final kind = status?.modelKind ?? _bot?.providerKind ?? '本机';
-    final isCloud = kind == '云端';
-    final vision = status?.modelVision ?? _bot?.vision;
+    final persona = _persona;
     final rows = <_ServiceRow>[
       _ServiceRow(
         key: 'synapse',
@@ -272,22 +437,15 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
             : (status.asrUp ? '正常 · 端口 9100' : '不可用 · 端口 9100'),
       ),
       _ServiceRow(
-        key: 'model',
-        name: '模型',
-        icon: Icons.memory_rounded,
-        up: status == null ? null : (isCloud ? status.botUp : status.ollamaUp),
-        detail: status == null
-            ? '状态未知'
-            : (!isCloud && !status.ollamaUp
-                ? '没在运行 · 端口 11434'
-                : <String>[
-                    providerName,
-                    modelName ?? '还没选模型',
-                    kind,
-                  ].join(' · ')),
-        // 「不支持看图」单独一段、用更淡的颜色，一眼能看出这家看不了图
-        tail: status == null ? null : (vision == null ? null : (vision ? '支持看图' : '不支持看图')),
-        tailStrong: vision == true,
+        key: 'persona',
+        name: '性格',
+        icon: Icons.psychology_alt_rounded,
+        up: _personaError != null ? false : (persona == null ? null : true),
+        detail: _personaError != null
+            ? '读不到字数 · 点进去重试'
+            : (persona == null
+                ? '状态未知'
+                : '${persona.length} 字 · ${persona.clockLabel} 更新'),
       ),
     ];
 
@@ -299,7 +457,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
           for (var i = 0; i < rows.length; i++) ...<Widget>[
             _ServiceTile(
               row: rows[i],
-              onTap: () => _showServiceSheet(rows[i]),
+              onTap: () => _onTapService(rows[i]),
             ),
             if (i != rows.length - 1)
               Divider(
@@ -392,16 +550,19 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     );
   }
 
+  void _onTapService(_ServiceRow row) {
+    if (row.key == 'persona') {
+      _openPersona();
+      return;
+    }
+    _showServiceSheet(row);
+  }
+
   void _showServiceSheet(_ServiceRow row) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final status = _status;
     final ok = row.up == true && !row.warn;
-    final providerName = status?.modelProviderName ?? _bot?.providerName ?? '本机 Ollama';
-    final modelName = status?.modelName ?? _bot?.model;
-    final kind = status?.modelKind ?? _bot?.providerKind ?? '本机';
-    final vision = status?.modelVision ?? _bot?.vision;
-    final isCloud = kind == '云端';
 
     showModalBottomSheet<void>(
       context: context,
@@ -448,7 +609,10 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 20),
                 if (row.key == 'bot' && status != null) ...<Widget>[
-                  _SheetRow(label: '心跳', value: status.heartbeatAge == null ? '未知' : '${status.heartbeatAge} 秒前'),
+                  _SheetRow(
+                    label: '心跳',
+                    value: status.heartbeatAge == null ? '未知' : '${status.heartbeatAge} 秒前',
+                  ),
                   _SheetRow(label: '当前模型', value: _bot?.model ?? '未知'),
                   _SheetRow(label: '角色', value: _bot?.persona ?? '大肥鱼'),
                   const SizedBox(height: 20),
@@ -462,17 +626,6 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                       icon: const Icon(Icons.restart_alt_rounded),
                       label: const Text('重启大肥鱼'),
                     ),
-                  ),
-                ] else if (row.key == 'model' && status != null) ...<Widget>[
-                  _SheetRow(label: '供应商', value: providerName),
-                  _SheetRow(label: '模型', value: modelName ?? '还没选模型'),
-                  _SheetRow(label: '位置', value: kind),
-                  _SheetRow(label: '看图', value: vision == null ? '未知' : (vision ? '支持' : '不支持')),
-                  if (!isCloud) _SheetRow(label: '本机已加载', value: status.loadedModel ?? '没有加载模型'),
-                  const SizedBox(height: 16),
-                  Text(
-                    '换供应商、加 Key、下载模型都在「模型 → 供应商 / 本机模型」里。',
-                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ] else ...<Widget>[
                   _SheetRow(label: '状态', value: row.detail),
@@ -511,7 +664,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       if (!mounted) return;
       navigator.pop();
       showCapsuleToast(context, '大肥鱼已重启');
-      unawaited(_refresh(silent: true));
+      unawaited(_refreshStatus(silent: true));
     } catch (e) {
       debugPrint('重启大肥鱼失败：$e');
       if (!mounted) return;
@@ -522,83 +675,6 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
         isError: true,
       );
     }
-  }
-
-  void _showMoreSheet() {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        return SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              ListTile(
-                leading: const Icon(Icons.refresh_rounded),
-                title: const Text('刷新数据'),
-                subtitle: const Text('立刻重新拉一次状态'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  _refresh();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.copy_rounded),
-                title: const Text('复制服务器地址'),
-                subtitle: Text(
-                  widget.app.baseUrl,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                ),
-                onTap: () async {
-                  await Clipboard.setData(ClipboardData(text: widget.app.baseUrl));
-                  if (!ctx.mounted) return;
-                  Navigator.of(ctx).pop();
-                  if (!mounted) return;
-                  showCapsuleToast(context, '地址已复制');
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.info_outline_rounded),
-                title: const Text('关于'),
-                subtitle: Text('大肥鱼控制台 ${widget.app.appVersionLabel}'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  _showAbout();
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  void _showAbout() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.smart_toy_rounded),
-        title: const Text('大肥鱼控制台'),
-        content: Text(
-          '手机端监控和控制大肥鱼的服务。\n\n'
-          'v1 只有三页：状态、模型、设置。账号管理和注册窗口在 v2。\n\n'
-          '版本 ${widget.app.appVersionLabel}',
-        ),
-        actions: <Widget>[
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('知道了'),
-          ),
-        ],
-      ),
-    );
   }
 
   String _clock(DateTime time) {
@@ -615,8 +691,6 @@ class _ServiceRow {
     required this.up,
     required this.detail,
     this.warn = false,
-    this.tail,
-    this.tailStrong = false,
   });
 
   final String key;
@@ -625,12 +699,6 @@ class _ServiceRow {
   final bool? up;
   final String detail;
   final bool warn;
-
-  /// 副标题最后一段（比如「支持看图 / 不支持看图」），单独上色。
-  final String? tail;
-
-  /// 最后一段是否用「正常色」；false 时用更淡的 onSurfaceVariant。
-  final bool tailStrong;
 }
 
 class _ServiceTile extends StatelessWidget {
@@ -666,23 +734,8 @@ class _ServiceTile extends StatelessWidget {
       ),
       subtitle: Padding(
         padding: const EdgeInsets.only(top: 2),
-        child: Text.rich(
-          TextSpan(
-            children: <InlineSpan>[
-              TextSpan(text: row.detail),
-              if (row.tail != null)
-                TextSpan(
-                  text: ' · ${row.tail}',
-                  style: TextStyle(
-                    // 支持看图用正常字色，不支持用更淡的 onSurfaceVariant
-                    color: row.tailStrong
-                        ? (abnormal ? scheme.error : scheme.onSurface)
-                        : scheme.onSurfaceVariant,
-                    fontWeight: row.tailStrong ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-            ],
-          ),
+        child: Text(
+          row.detail,
           style: theme.textTheme.bodySmall?.copyWith(
             color: abnormal ? scheme.error : scheme.onSurfaceVariant,
           ),

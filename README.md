@@ -4,7 +4,7 @@
 
 Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制台后端。
 
-当前版本：**0.4.0 (5)**
+当前版本：**0.5.0 (7)**
 
 仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
 下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
@@ -65,7 +65,7 @@ keyPassword=***
 出正式包后复制成两个名字，中文名给用户看、ASCII 名传服务器：
 
 ```powershell
-$v = "0.4.0"
+$v = "0.5.0"
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\大肥鱼服务器-v$v.apk"
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\dafeiyu-console-v$v.apk"
@@ -120,7 +120,7 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:9200/api/status
 curl -H "Authorization: Bearer wrong" http://127.0.0.1:9200/api/status   # 401
 ```
 
-## 三个页面
+## 两个页面
 
 - **状态**：Synapse / 大肥鱼 / 语音服务 / 模型 四行状态，磁盘、CPU、内存、已运行时间；
   下拉刷新，前台每 30 秒自动刷一次，切后台就停；异常的一行用 `colorScheme.error` 标出来；

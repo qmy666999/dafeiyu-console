@@ -218,136 +218,45 @@ class ProvidersViewState extends State<ProvidersView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final active = _providers.where((p) => p.active).toList();
-    final current = active.isEmpty ? null : active.first;
 
-    return RefreshIndicator(
-      onRefresh: () => reload(silent: true),
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-        children: <Widget>[
-          if (_error != null) ErrorCard(message: _error!, onRetry: () => reload()),
-          if (_switching)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Card.filled(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Row(
-                    children: <Widget>[
-                      const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text('正在重启大肥鱼，别退出…', style: theme.textTheme.bodyMedium),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          SectionLabel(
-            '大肥鱼正在用',
-            trailing: Text(
-              current == null ? '' : '共 ${_providers.length} 家',
-              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (_error != null)
+          SectionError(
+            message: _error!,
+            onRetry: () => reload(),
+            title: '供应商列表没读到',
+          ),
+        if (!_started && _loading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 32),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_providers.isEmpty && _error == null)
+          const EmptyCard(text: '还没有供应商，点右上「＋ 新增供应商」加一家')
+        else
+          Card.outlined(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: <Widget>[
+                for (var i = 0; i < _providers.length; i++) ...<Widget>[
+                  if (i > 0) const Divider(height: 1, indent: 72),
+                  _providerTile(theme, _providers[i]),
+                ],
+              ],
             ),
           ),
-          if (current != null) _activeCard(theme, current),
-          const SizedBox(height: 20),
-          const SectionLabel('全部供应商'),
-          if (!_started && _loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 40),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (_providers.isEmpty && _error == null)
-            const EmptyCard(text: '还没有供应商，点右上角 ＋ 加一家')
-          else
-            Card.outlined(
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: <Widget>[
-                  for (var i = 0; i < _providers.length; i++) ...<Widget>[
-                    if (i > 0) const Divider(height: 1, indent: 72),
-                    _providerTile(theme, _providers[i]),
-                  ],
-                ],
-              ),
-            ),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              '点一条展开模型 · 长按可编辑或删除 · 右上角 ＋ 新增',
-              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-            ),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            '点一条展开模型 · 长按可编辑或删除',
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _activeCard(ThemeData theme, ProviderInfo provider) {
-    final scheme = theme.colorScheme;
-    return Card.filled(
-      color: scheme.secondaryContainer,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: <Widget>[
-            CircleAvatar(
-              radius: 22,
-              backgroundColor: scheme.onSecondaryContainer.withValues(alpha: 0.12),
-              child: Icon(
-                provider.isLocal ? Icons.dns_rounded : Icons.cloud_rounded,
-                color: scheme.onSecondaryContainer,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Flexible(
-                        child: Text(
-                          provider.name,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: scheme.onSecondaryContainer,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (!provider.enabled) ...<Widget>[
-                        const SizedBox(width: 8),
-                        Text(
-                          '已停用',
-                          style: theme.textTheme.labelSmall?.copyWith(color: scheme.error),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    provider.summary,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSecondaryContainer.withValues(alpha: 0.85),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.check_circle_rounded, color: scheme.onSecondaryContainer),
-          ],
         ),
-      ),
+      ],
     );
   }
 

@@ -8,9 +8,12 @@ import '../switching.dart';
 import '../widgets/ui.dart';
 import 'providers.dart';
 
-/// 模型页：看有哪些模型、切换大肥鱼用的模型、下载新模型、删除旧模型。
-class ModelsPage extends StatefulWidget {
-  const ModelsPage({
+/// 状态页里的「模型」区块：分段切本机模型 / 供应商，标题行右侧是新增按钮。
+///
+/// 它只是页面里的一段，不自己带 Scaffold、不自己滚动——滚动交给外面的状态页，
+/// 这样下拉刷新、顶部细进度条、跨区块滚动都不打架。
+class ModelsSection extends StatefulWidget {
+  const ModelsSection({
     super.key,
     required this.app,
     required this.switching,
@@ -22,14 +25,13 @@ class ModelsPage extends StatefulWidget {
   final bool active;
 
   @override
-  State<ModelsPage> createState() => _ModelsPageState();
+  State<ModelsSection> createState() => ModelsSectionState();
 }
 
-class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateMixin {
+class ModelsSectionState extends State<ModelsSection> {
   List<ModelInfo> _models = const <ModelInfo>[];
   String? _current;
   String? _error;
-  bool _loading = false;
   bool _starting = true;
 
   bool _pulling = false;
@@ -41,41 +43,35 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
   String? _localProviderName;
 
   /// 0 = 本机模型，1 = 供应商。
-  int _tab = 0;
-  late final TabController _tabs;
+  int _segment = 0;
   final GlobalKey<ProvidersViewState> _providersKey = GlobalKey<ProvidersViewState>();
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this);
-    _tabs.addListener(() {
-      if (_tabs.indexIsChanging) return;
-      if (_tabs.index != _tab) setState(() => _tab = _tabs.index);
-    });
     _load();
   }
 
   @override
-  void dispose() {
-    _tabs.dispose();
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant ModelsPage oldWidget) {
+  void didUpdateWidget(covariant ModelsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) {
-      _load(silent: true);
-    }
+    if (widget.active && !oldWidget.active) _load(silent: true);
   }
 
   bool get _busy => _pulling || _starting;
 
+  /// 切到供应商分段（「换」按钮会用）。
+  void showProviders() {
+    if (_segment == 1) return;
+    setState(() => _segment = 1);
+  }
+
+  /// 刷新本机模型（下拉刷新 / 右上 ⟳ 会调）。
+  Future<void> reload({bool silent = true}) => _load(silent: silent);
+
   Future<void> _load({bool silent = false}) async {
     if (!silent) {
       setState(() {
-        _loading = true;
         _starting = true;
       });
     }
@@ -121,7 +117,6 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
     } finally {
       if (mounted) {
         setState(() {
-          _loading = false;
           _starting = false;
         });
       }
@@ -131,127 +126,99 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final onProviders = _tab == 1;
+    final onProviders = _segment == 1;
 
-    return Scaffold(
-      appBar: pageAppBar(
-        context,
-        '模型',
-        actions: <Widget>[
-          IconButton(
-            onPressed: _busy
-                ? null
-                : () {
-                    if (onProviders) {
-                      _providersKey.currentState?.reload();
-                    } else {
-                      _load();
-                    }
-                  },
-            tooltip: '刷新',
-            icon: onProviders
-                ? const Icon(Icons.refresh_rounded)
-                : _loading
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh_rounded),
-          ),
-          IconButton(
-            onPressed: _busy
-                ? null
-                : () {
-                    if (onProviders) {
-                      _providersKey.currentState?.openAdd();
-                    } else {
-                      _openPullSheet();
-                    }
-                  },
-            tooltip: onProviders ? '新增供应商' : '下载模型',
-            icon: const Icon(Icons.add_rounded),
-          ),
-        ],
-        bottom: TabBar(
-          controller: _tabs,
-          labelColor: scheme.primary,
-          unselectedLabelColor: scheme.onSurfaceVariant,
-          indicatorColor: scheme.primary,
-          tabs: const <Widget>[
-            Tab(text: '本机模型'),
-            Tab(text: '供应商'),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Text(
+              '模型',
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: theme.colorScheme.primary,
+                letterSpacing: 0.6,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 10),
+            _SegmentBar(
+              value: _segment,
+              labels: const <String>['本机模型', '供应商'],
+              onChanged: (next) {
+                if (next == _segment) return;
+                setState(() => _segment = next);
+              },
+            ),
+            const Spacer(),
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () {
+                      if (onProviders) {
+                        _providersKey.currentState?.openAdd();
+                      } else {
+                        _openPullSheet();
+                      }
+                    },
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(
+                onProviders ? '＋ 新增供应商' : '＋ 下载模型',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: _busy
+                      ? theme.colorScheme.onSurfaceVariant
+                      : theme.colorScheme.primary,
+                ),
+              ),
+            ),
           ],
         ),
-      ),
-      body: Column(
-        children: <Widget>[
-          // 切换提示条：不在切换时不占高度，也不拦点击
-          SwitchingBar(state: widget.switching),
-          Expanded(
-            child: TabBarView(
-              controller: _tabs,
-              children: <Widget>[
-                // 切换中要跟着刷新（把行压暗），所以这里包一层 AnimatedBuilder
-                AnimatedBuilder(
-                  animation: widget.switching,
-                  builder: (context, _) => _localTab(theme),
-                ),
-                ProvidersView(
-                  key: _providersKey,
-                  app: widget.app,
-                  switching: widget.switching,
-                  active: widget.active && onProviders,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        const SizedBox(height: 10),
+        AnimatedBuilder(
+          animation: widget.switching,
+          builder: (context, _) {
+            return onProviders
+                ? ProvidersView(
+                    key: _providersKey,
+                    app: widget.app,
+                    switching: widget.switching,
+                    active: widget.active && onProviders,
+                  )
+                : _localBody(theme);
+          },
+        ),
+      ],
     );
   }
 
-  Widget _localTab(ThemeData theme) {
+  Widget _localBody(ThemeData theme) {
     final scheme = theme.colorScheme;
-    return RefreshIndicator(
-      onRefresh: () => _load(silent: true),
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-        children: <Widget>[
-          if (_error != null) ErrorCard(message: _error!, onRetry: () => _load()),
-          if (_pulling) ...<Widget>[
-            _progressCard(theme),
-            const SizedBox(height: 8),
-          ],
-          SectionLabel(
-            '大肥鱼正在用',
-            trailing: _current == null
-                ? null
-                : Text(
-                    '共 ${_models.length} 个模型',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (_error != null)
+          SectionError(
+            message: _error!,
+            onRetry: () => _load(),
+            title: '模型列表没读到',
           ),
-          _currentCard(theme),
-          const SizedBox(height: 20),
-          const SectionLabel('已下载'),
-          _listCard(theme),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              _pulling
-                  ? '下载中，其他操作先等一下。' //
-                  : '点模型切换 · 左滑删除 · 右上角 ＋ 下载新的',
-              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ),
+        if (_pulling) ...<Widget>[
+          _progressCard(theme),
+          const SizedBox(height: 10),
         ],
-      ),
+        _listCard(theme),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            _pulling ? '下载中，其他操作先等一下。' : '点模型切换 · 左滑删除 · 右上「＋ 下载模型」拉新的',
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ],
     );
   }
 
@@ -304,47 +271,8 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
               p?.label ?? '正在连接 Ollama…',
               style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSecondaryContainer),
             ),
-            const SizedBox(height: 4),
-            Text(
-              '下载期间别退出这个页面，进度靠这条连接实时更新。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSecondaryContainer.withValues(alpha: 0.75),
-              ),
-            ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _currentCard(ThemeData theme) {
-    final scheme = theme.colorScheme;
-    final current = _current;
-    final match = _models.where((m) => m.name == current);
-    final info = match.isEmpty ? null : match.first;
-
-    return Card.filled(
-      margin: EdgeInsets.zero,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        leading: Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: scheme.primaryContainer,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Icon(Icons.smart_toy_rounded, color: scheme.onPrimaryContainer),
-        ),
-        title: Text(
-          current ?? '还没读到',
-          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-        ),
-        subtitle: Text(
-          info?.summary ?? (current == null ? '下拉刷新试试' : '列表里没找到这个模型'),
-          style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-        trailing: Icon(Icons.check_circle_rounded, color: scheme.primary),
       ),
     );
   }
@@ -355,14 +283,14 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
       return const Card.outlined(
         margin: EdgeInsets.zero,
         child: Padding(
-          padding: EdgeInsets.symmetric(vertical: 36),
+          padding: EdgeInsets.symmetric(vertical: 28),
           child: Center(child: CircularProgressIndicator()),
         ),
       );
     }
     if (_models.isEmpty) {
       return EmptyCard(
-        text: _error == null ? '还没有下载任何模型，点右上角 ＋ 拉一个下来' : '暂时读不到模型列表',
+        text: _error == null ? '还没有下载任何模型，点「＋ 下载模型」拉一个下来' : '暂时读不到模型列表',
       );
     }
 
@@ -395,7 +323,7 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
     final tile = ListTile(
       enabled: !dimmed,
       onTap: dimmed ? null : () => _onTapModel(model),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: Container(
         width: 40,
         height: 40,
@@ -489,7 +417,7 @@ class _ModelsPageState extends State<ModelsPage> with SingleTickerProviderStateM
     );
     if (!ok || !mounted) return;
 
-    // 不弹模态、不阻塞：进度条由 SwitchingBar 显示，期间可以照常切 Tab
+    // 不弹模态、不阻塞：进度条由 SwitchingBar 显示，期间可以照常滚动
     final localId = _localProviderId;
     final model0 = model.name;
     final done = localId == null
@@ -635,6 +563,7 @@ class _PullSheetState extends State<_PullSheet> {
     'qwen3:8b',
     'deepseek-r1:8b',
     'bge-m3:latest',
+    'qwen3-vl:4b',
   ];
 
   final TextEditingController _controller = TextEditingController(text: 'qwen3:14b');
@@ -735,6 +664,57 @@ class _PullSheetState extends State<_PullSheet> {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 两段式分段控件：自己画，避免 SegmentedButton 把中文标签压成两行/被裁。
+class _SegmentBar extends StatelessWidget {
+  const _SegmentBar({
+    required this.value,
+    required this.labels,
+    required this.onChanged,
+  });
+
+  final int value;
+  final List<String> labels;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Container(
+      height: 34,
+      decoration: BoxDecoration(
+        border: Border.all(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(17),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (int i = 0; i < labels.length; i++)
+            InkWell(
+              onTap: () => onChanged(i),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                alignment: Alignment.center,
+                color: i == value ? scheme.secondaryContainer : Colors.transparent,
+                child: Text(
+                  labels[i],
+                  maxLines: 1,
+                  softWrap: false,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: i == value ? FontWeight.w700 : FontWeight.w500,
+                    color: i == value ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

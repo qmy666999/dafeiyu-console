@@ -3,11 +3,10 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../appearance.dart';
 import '../switching.dart';
-import 'models.dart';
 import 'settings.dart';
 import 'status.dart';
 
-/// 底部三个页签的外壳。
+/// 底部两个页签的外壳：状态（干活）/ 设置（配置）。
 ///
 /// 页面按需构建（没点过的页签不发起网络请求），切换后保活。
 class HomeShell extends StatefulWidget {
@@ -46,11 +45,6 @@ class _HomeShellState extends State<HomeShell> {
         switching: widget.switching,
         active: _index == 0,
       ),
-      ModelsPage(
-        app: app,
-        switching: widget.switching,
-        active: _index == 1,
-      ),
       SettingsPage(app: app, appearance: widget.appearance),
     ];
 
@@ -79,11 +73,6 @@ class _HomeShellState extends State<HomeShell> {
             icon: Icon(Icons.monitor_heart_outlined),
             selectedIcon: Icon(Icons.monitor_heart),
             label: '状态',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.memory_outlined),
-            selectedIcon: Icon(Icons.memory),
-            label: '模型',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),

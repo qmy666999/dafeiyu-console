@@ -246,6 +246,71 @@ class ErrorCard extends StatelessWidget {
   }
 }
 
+/// 区块级的小错误卡片：只影响这一块，不盖整页。
+class SectionError extends StatelessWidget {
+  const SectionError({
+    super.key,
+    required this.message,
+    required this.onRetry,
+    this.title = '这一块没读到',
+  });
+
+  final String message;
+  final VoidCallback onRetry;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Card.filled(
+      margin: EdgeInsets.zero,
+      color: scheme.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(Icons.error_outline_rounded, size: 18, color: scheme.onErrorContainer),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: textTheme.labelLarge?.copyWith(
+                      color: scheme.onErrorContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  SelectableText(
+                    message,
+                    maxLines: 4,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                      height: 1.3,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(foregroundColor: scheme.onErrorContainer),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 空数据时的占位卡片。
 class EmptyCard extends StatelessWidget {
   const EmptyCard({super.key, required this.text});

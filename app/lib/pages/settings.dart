@@ -5,10 +5,9 @@ import '../app_state.dart';
 import '../appearance.dart';
 import '../widgets/ui.dart';
 import 'appearance.dart';
-import 'persona.dart';
 import 'update.dart';
 
-/// 设置主页：外观 / 服务器地址 / Token / 关于，点进去分别是二级页。
+/// 设置主页：只放连接、外观、关于这类配置，业务操作都在状态页。
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key, required this.app, required this.appearance});
 
@@ -28,25 +27,12 @@ class SettingsPage extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
             children: <Widget>[
+              const SectionLabel('连接'),
               Card.outlined(
                 margin: EdgeInsets.zero,
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: <Widget>[
-                    _PersonaTile(app: app),
-                    Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
-                    ListTile(
-                      leading: const Icon(Icons.palette_outlined),
-                      title: const Text('外观'),
-                      subtitle: Text(_appearanceSummary()),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => AppearancePage(appearance: appearance),
-                        ),
-                      ),
-                    ),
-                    Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
                     ListTile(
                       leading: const Icon(Icons.dns_outlined),
                       title: const Text('服务器地址'),
@@ -62,34 +48,68 @@ class SettingsPage extends StatelessWidget {
                     ListTile(
                       leading: const Icon(Icons.key_outlined),
                       title: const Text('Token'),
-                      subtitle: Text(app.token.isEmpty ? '还没填' : '已保存（存在系统安全存储里）'),
+                      subtitle: Text(app.token.isEmpty ? '还没填' : '已保存（系统安全存储）'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => _openServer(context, focusToken: true),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
+              const SectionLabel('外观'),
               Card.outlined(
                 margin: EdgeInsets.zero,
                 clipBehavior: Clip.antiAlias,
                 child: ListTile(
-                  leading: const Icon(Icons.info_outline_rounded),
-                  title: const Text('关于'),
-                  subtitle: Text(app.appVersionLabel),
+                  leading: const Icon(Icons.palette_outlined),
+                  title: const Text('外观'),
+                  subtitle: Text(_appearanceSummary()),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => _AboutPage(app: app),
+                      builder: (_) => AppearancePage(appearance: appearance),
                     ),
                   ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              const SectionLabel('关于'),
+              Card.outlined(
+                margin: EdgeInsets.zero,
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: <Widget>[
+                    ListTile(
+                      leading: const Icon(Icons.system_update_rounded),
+                      title: const Text('检查更新'),
+                      subtitle: Text(app.appVersionLabel),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => UpdatePage(app: app),
+                        ),
+                      ),
+                    ),
+                    Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+                    ListTile(
+                      leading: const Icon(Icons.info_outline_rounded),
+                      title: const Text('关于'),
+                      subtitle: const Text('MIT License'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => _AboutPage(app: app),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 14),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: Text(
-                  'v1 只做状态、模型、设置三页。账号管理和注册窗口留给 v2。',
+                  '设置里只放连接、外观和更新。模型和性格都在「状态」页。',
                   style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ),
@@ -457,6 +477,12 @@ class _AboutPage extends StatelessWidget {
                   title: Text('凭据放在哪'),
                   subtitle: Text('Token 存 flutter_secure_storage，只有这个 App 读得到'),
                 ),
+                Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+                const ListTile(
+                  leading: Icon(Icons.description_outlined),
+                  title: Text('开源许可'),
+                  subtitle: Text('MIT License · Copyright (c) 2026 QMYU'),
+                ),
               ],
             ),
           ),
@@ -470,65 +496,6 @@ class _AboutPage extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// 设置页第一行：大肥鱼性格。副标题是当前字数（进去改完回来会重新取一次）。
-class _PersonaTile extends StatefulWidget {
-  const _PersonaTile({required this.app});
-
-  final AppState app;
-
-  @override
-  State<_PersonaTile> createState() => _PersonaTileState();
-}
-
-class _PersonaTileState extends State<_PersonaTile> {
-  int? _count;
-  bool _failed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh();
-  }
-
-  Future<void> _refresh() async {
-    try {
-      final info = await widget.app.api.persona();
-      if (!mounted) return;
-      setState(() {
-        _count = info.length;
-        _failed = false;
-      });
-    } on ApiException catch (e) {
-      debugPrint('取人设字数失败：${e.message}');
-      if (!mounted) return;
-      setState(() => _failed = true);
-    }
-  }
-
-  String get _subtitle {
-    if (_failed) return '点进去看看';
-    final count = _count;
-    return count == null ? '读取中…' : '$count 字';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: const Icon(Icons.psychology_alt_outlined),
-      title: const Text('大肥鱼性格'),
-      subtitle: Text(_subtitle),
-      trailing: const Icon(Icons.chevron_right_rounded),
-      onTap: () async {
-        await Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => PersonaPage(app: widget.app)),
-        );
-        if (!mounted) return;
-        _refresh();
-      },
     );
   }
 }
