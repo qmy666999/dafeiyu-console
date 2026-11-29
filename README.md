@@ -4,7 +4,7 @@
 
 Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制台后端。
 
-当前版本：**0.8.0 (10)**
+当前版本：**0.8.1 (11)**
 
 仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
 下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
@@ -65,7 +65,7 @@ keyPassword=***
 出正式包后复制成两个名字，中文名给用户看、ASCII 名传服务器：
 
 ```powershell
-$v = "0.8.0"
+$v = "0.8.1"
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\大肥鱼服务器-v$v.apk"
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\dafeiyu-console-v$v.apk"
@@ -263,3 +263,9 @@ MIT，见 [LICENSE](LICENSE)。
 - 房主受保护：后端直接拒绝禁用/删除房主，也拒绝把房主踢出房间或取消管理员。
 - 删除账号和解散房间都要在弹窗里手动输入 user id / 房间名，确认文本对不上后端也不干；每次危险操作都会往 `logs/admin-audit.log` 追加一行。
 - 数据来自 Synapse 管理 API + 本地 SQLite 只读统计，`admin_ops.py` / `synapse_stats.py` / `sync_admin_db.py` 都在 `backend/` 里。
+
+## 速度
+
+- `/api/status`：四个服务并发探测 + 每项 1 秒硬超时 + 结果缓存 3 秒，局域网实测 **200 毫秒左右**（原来是 2 秒）。
+- `/api/health`：只校验 token + 回服务器时间，**不探测服务**，「测试连接」走这个接口，热态 1–6 毫秒。
+- 探活和状态请求超时 3 秒；地址填错时错误卡片里直接有「用远程地址 / 用局域网地址」一键切换。

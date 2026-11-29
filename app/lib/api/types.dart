@@ -12,10 +12,13 @@ class ApiException implements Exception {
 }
 
 class PingResult {
-  const PingResult({required this.ms, required this.time});
+  const PingResult({required this.ms, required this.time, this.version = ''});
 
   final int ms;
   final String time;
+
+  /// 服务器版本（`/api/health` 才有）。
+  final String version;
 }
 
 class AppStatus {

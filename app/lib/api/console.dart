@@ -19,6 +19,8 @@ class ApiClient {
         _token = token.trim();
 
   static const Duration readTimeout = Duration(seconds: 10);
+  /// 探活只判断「地址通不通」，别让人站在 4G 上等默认的 20 秒连接超时。
+  static const Duration probeTimeout = Duration(seconds: 3);
   static const Duration actionTimeout = Duration(seconds: 120);
 
   final String _baseUrl;
@@ -47,7 +49,7 @@ class ApiClient {
 
   Future<PingResult> ping() async {
     final watch = Stopwatch()..start();
-    final body = await _get('/api/ping', readTimeout);
+    final body = await _get('/api/ping', probeTimeout);
     watch.stop();
     final data = _dataMap(body);
     return PingResult(
@@ -56,8 +58,23 @@ class ApiClient {
     );
   }
 
+  /// 轻量探活：校验 token + 拿服务器时间，不触发任何服务探测。
+  Future<PingResult> health() async {
+    final watch = Stopwatch()..start();
+    final body = await _get('/api/health', probeTimeout);
+    watch.stop();
+    final data = _dataMap(body);
+    return PingResult(
+      ms: watch.elapsedMilliseconds,
+      time: '${data['server_time'] ?? '未知'}',
+      version: '${data['version'] ?? ''}',
+    );
+  }
+
   Future<AppStatus> status() async {
-    final body = await _get('/api/status', readTimeout);
+    // 状态接口在服务端已经压到 <400ms，这里用 3 秒探活超时：
+    // 身在 4G 却填了局域网地址时，最多等 3 秒就报错，不会卡 20 秒。
+    final body = await _get('/api/status', probeTimeout);
     return AppStatus.fromJson(_dataMap(body));
   }
 

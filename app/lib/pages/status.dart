@@ -332,6 +332,44 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   }
 
   /// 下拉 / 右上 ⟳：全部区块一起刷。
+  /// 地址选错时（在家里填了远程、在外面填了局域网），错误卡里直接给一键切换。
+  /// 自定义地址就把两个都摆出来，用户点一下就走。
+  Widget? _addressSuggestion() {
+    final current = widget.app.baseUrl;
+    final options = <(String, String)>[];
+    if (current != AppState.remoteBaseUrl) {
+      options.add((AppState.remoteBaseUrl, '用远程地址'));
+    }
+    if (current != AppState.lanBaseUrl) {
+      options.add((AppState.lanBaseUrl, '用局域网地址'));
+    }
+    if (options.isEmpty) return null;
+    final scheme = Theme.of(context).colorScheme;
+    return Wrap(
+      spacing: 4,
+      children: <Widget>[
+        for (final option in options)
+          TextButton.icon(
+            onPressed: () => _switchTo(option.$1, option.$2),
+            style: TextButton.styleFrom(
+              foregroundColor: scheme.onErrorContainer,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              visualDensity: VisualDensity.compact,
+            ),
+            icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+            label: Text(option.$2),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _switchTo(String url, String label) async {
+    await widget.app.updateSettings(baseUrl: url, token: widget.app.token);
+    if (!mounted) return;
+    showCapsuleToast(context, '已切换到 $url');
+    await _refreshAll();
+  }
+
   Future<void> _refreshAll({bool silent = false}) async {
     if (_busy) {
       _refreshAgain = true;
@@ -427,6 +465,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                       title: '服务状态没读到',
                       countdown: _retryIn > 0 ? _retryIn : null,
                       retryLabel: '立即重试',
+                      action: _addressSuggestion(),
                     )
                   else
                     _servicesCard(status),

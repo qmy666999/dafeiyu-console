@@ -263,6 +263,7 @@ class SectionError extends StatelessWidget {
     this.title = '这一块没读到',
     this.countdown,
     this.retryLabel = '重试',
+    this.action,
   });
 
   final String message;
@@ -272,6 +273,9 @@ class SectionError extends StatelessWidget {
   /// 不为空时显示「正在自动重试…（N 秒后）」，由调用方每秒刷新这个数字。
   final int? countdown;
   final String retryLabel;
+
+  /// 额外的一个按钮，比如「改用远程地址」，直接摆在错误卡里，省得去设置页找。
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -317,6 +321,14 @@ class SectionError extends StatelessWidget {
                       height: 1.3,
                     ),
                   ),
+                  if (action != null)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: action,
+                      ),
+                    ),
                 ],
               ),
             ),

@@ -211,11 +211,12 @@ class _ServerPageState extends State<_ServerPage> {
 
     final client = ApiClient(baseUrl: _enteredUrl, token: _tokenController.text.trim());
     try {
-      final pong = await client.ping();
+      final pong = await client.health();
       if (!mounted) return;
+      final extra = pong.version.isEmpty ? '' : ' · 服务器 ${pong.version}';
       setState(() {
         _testOk = true;
-        _testMessage = '连接成功 · 往返 ${pong.ms} ms · 服务器时间 ${pong.time}';
+        _testMessage = '连接成功 · 往返 ${pong.ms} ms · 服务器时间 ${pong.time}$extra';
       });
     } on ApiException catch (e) {
       debugPrint('测试连接失败：$e');

@@ -41,7 +41,7 @@ HS_YAML = BASE / "synapse-data" / "homeserver.yaml"
 LOGDIR = BASE / "logs"
 CONSOLE_LOG = LOGDIR / "console.log"
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 OLLAMA = "http://127.0.0.1:11434"
 SYNAPSE = "http://127.0.0.1:8008"
@@ -240,40 +240,96 @@ async def ping():
                                  "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}}
 
 
-@app.get("/api/status")
-async def status(authorization: str | None = Header(None)):
-    check_token(authorization)
-    loaded = None
+_status_cache = {"ts": 0.0, "data": None}
+_status_lock = asyncio.Lock()
+STATUS_TTL = 3.0
+PROBE_TIMEOUT = 1.0
+
+
+async def _probe(name: str, fn):
+    """跑一个探测，硬超时 1 秒，返回 (name, {up, ms, error?})。"""
+    t0 = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=4) as c:
+        value = await asyncio.wait_for(fn(), timeout=PROBE_TIMEOUT)
+        item = {"up": bool(value)}
+        if isinstance(value, str):
+            item["loaded"] = value
+        return name, item, int((time.perf_counter() - t0) * 1000)
+    except asyncio.TimeoutError:
+        return name, {"up": False, "error": "超时"}, int(PROBE_TIMEOUT * 1000)
+    except Exception as exc:  # noqa: BLE001
+        return name, {"up": False, "error": str(exc)[:80]}, int((time.perf_counter() - t0) * 1000)
+
+
+async def _probe_synapse():
+    return await asyncio.to_thread(port_up, 8008)
+
+
+async def _probe_asr():
+    return await asyncio.to_thread(port_up, 9100)
+
+
+def _heartbeat_age() -> int | None:
+    beat_file = LOGDIR / "heartbeat.txt"
+    if not beat_file.exists():
+        return None
+    try:
+        txt = beat_file.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", txt)
+        if not m:
+            return None
+        return int((datetime.now() - datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")).total_seconds())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _probe_bot():
+    """有心跳文件就以心跳为准（几毫秒）；没有才去扫进程（慢，放到线程里）。"""
+    age = await asyncio.to_thread(_heartbeat_age)
+    if age is not None:
+        return age <= 120
+    return await asyncio.to_thread(bot_running)
+
+
+async def _probe_ollama():
+    """端口通不算通，顺手问一下 /api/ps 拿当前加载的模型；拿不到也不影响 up。"""
+    if not await asyncio.to_thread(port_up, 11434):
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=0.8) as c:
             r = await c.get(OLLAMA + "/api/ps")
             models = r.json().get("models") or []
-            if models:
-                loaded = models[0].get("name")
+            return (models[0].get("name") or True) if models else True
     except Exception:  # noqa: BLE001
-        pass
+        return True
+
+
+async def compute_status() -> dict:
+    t0 = time.perf_counter()
+    synapse, bot, asr, ollama = await asyncio.gather(
+        _probe("synapse", _probe_synapse),
+        _probe("bot", _probe_bot),
+        _probe("asr", _probe_asr),
+        _probe("ollama", _probe_ollama),
+    )
+    probes = {row[0]: row[1] for row in (synapse, bot, asr, ollama)}
+    for row in (synapse, bot, asr, ollama):
+        probes[row[0]]["ms"] = row[2]
 
     du = shutil.disk_usage("C:\\")
-    beat = None
-    beat_file = LOGDIR / "heartbeat.txt"
-    if beat_file.exists():
-        try:
-            txt = beat_file.read_text(encoding="utf-8", errors="replace")
-            # 心跳文件格式：1795871416 2026-11-28 21:10:16 sync
-            m = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", txt)
-            if m:
-                ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
-                beat = int((datetime.now() - ts).total_seconds())
-        except Exception:  # noqa: BLE001
-            beat = None
+    beat = await asyncio.to_thread(_heartbeat_age)
 
     cfg = load_cfg()
     active = prov.active(cfg) or {}
-    return ok({
-        "synapse": {"up": port_up(8008)},
-        "bot": {"up": bot_running(), "heartbeatAge": beat},
-        "asr": {"up": port_up(9100)},
-        "ollama": {"up": port_up(11434), "loaded": loaded},
+    # cpu_percent(None) 立刻返回上一次采样，不阻塞事件循环；第一次调用返回 0
+    cpu = psutil.cpu_percent(interval=None)
+    if cpu == 0.0:
+        cpu = psutil.cpu_percent(interval=0.05)
+    data = {
+        "synapse": probes["synapse"],
+        "bot": {**probes["bot"], "heartbeatAge": beat},
+        "asr": probes["asr"],
+        "ollama": probes["ollama"],
         "model": {
             "provider": active.get("id") or "",
             "providerName": active.get("name") or "未配置",
@@ -282,12 +338,38 @@ async def status(authorization: str | None = Header(None)):
             "vision": bool(active.get("vision")),
             "enabled": bool(active.get("enabled", True)),
         },
-        "mediaProxy": {"up": port_up(8010)},
+        "mediaProxy": {"up": await asyncio.to_thread(port_up, 8010)},
         "diskFree": "%.1f GB" % (du.free / 1024 ** 3),
         "diskTotal": "%.1f GB" % (du.total / 1024 ** 3),
-        "cpu": psutil.cpu_percent(interval=0.3),
+        "cpu": cpu,
         "mem": psutil.virtual_memory().percent,
         "uptime": str(datetime.now() - datetime.fromtimestamp(psutil.boot_time())).split(".")[0],
+        "probe_total_ms": int((time.perf_counter() - t0) * 1000),
+    }
+    return data
+
+
+@app.get("/api/status")
+async def status(authorization: str | None = Header(None)):
+    check_token(authorization)
+    if time.time() - _status_cache["ts"] < STATUS_TTL and _status_cache["data"]:
+        return ok(_status_cache["data"])
+    async with _status_lock:
+        # 等锁期间可能别人算完了，再看一眼
+        if time.time() - _status_cache["ts"] < STATUS_TTL and _status_cache["data"]:
+            return ok(_status_cache["data"])
+        data = await compute_status()
+        _status_cache.update(ts=time.time(), data=data)
+    return ok(data)
+
+
+@app.get("/api/health")
+async def health(authorization: str | None = Header(None)):
+    """轻量探活：只校验 token + 回服务器时间，不探测任何服务。"""
+    check_token(authorization)
+    return ok({
+        "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "version": VERSION,
     })
 
 
