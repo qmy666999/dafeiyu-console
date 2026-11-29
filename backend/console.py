@@ -701,6 +701,182 @@ async def api_restart_bot(authorization: str | None = Header(None)):
 
 
 # ---------------------------------------------------------------- Matrix 用户
+# ---------- 大肥鱼性格（人设） ----------
+# 人设正文唯一来源：C:\matrix-ai\persona.md（UTF-8 无 BOM）。
+# 机器人每次请求都读这个文件，所以这里改完下一条消息就生效，不用重启。
+PERSONA_FILE = BASE / "persona.md"
+PERSONA_MAX_CHARS = 20000
+PERSONA_KEEP_BACKUPS = 20
+
+
+def persona_default_text() -> str:
+    """内置默认人设（从 feiyu_persona.FALLBACK_PERSONA 拿，保证和机器人兜底一致）。"""
+    try:
+        import feiyu_persona  # noqa: WPS433  (运行时导入，避免影响启动)
+        return feiyu_persona.FALLBACK_PERSONA
+    except Exception as exc:  # pragma: no cover
+        log("读内置人设失败：%s" % exc)
+        return ""
+
+
+def read_persona() -> str:
+    with open(PERSONA_FILE, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def write_persona(text: str) -> None:
+    """原子写：先写 .tmp 再 os.replace，显式 utf-8。"""
+    PERSONA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PERSONA_FILE.with_suffix(PERSONA_FILE.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, PERSONA_FILE)
+
+
+def persona_backup_suffix() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def backup_persona() -> str:
+    """保存前先备份一份，保留最近 20 份。"""
+    if not PERSONA_FILE.exists():
+        return ""
+    name = "%s.bak-%s" % (PERSONA_FILE.name, persona_backup_suffix())
+    target = PERSONA_FILE.parent / name
+    i = 2
+    while target.exists():
+        target = PERSONA_FILE.parent / ("%s-%d" % (name, i))
+        i += 1
+    shutil.copy2(PERSONA_FILE, target)
+    prune_persona_backups()
+    return target.name
+
+
+def prune_persona_backups() -> None:
+    files = sorted(
+        PERSONA_FILE.parent.glob(PERSONA_FILE.name + ".bak-*"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for old in files[PERSONA_KEEP_BACKUPS:]:
+        try:
+            old.unlink()
+        except OSError as exc:
+            log("删旧人设备份失败 %s：%s" % (old.name, exc))
+
+
+def persona_payload() -> dict:
+    exists = PERSONA_FILE.exists()
+    text = read_persona() if exists else persona_default_text()
+    default = persona_default_text()
+    mtime = PERSONA_FILE.stat().st_mtime if exists else 0
+    return {
+        "content": text,
+        "length": len(text.strip()),
+        "updated_at": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S") if mtime else "",
+        "path": str(PERSONA_FILE),
+        "is_default": (not exists) or (text.strip() == default.strip()),
+    }
+
+
+@app.get("/api/persona")
+async def get_persona(authorization: str | None = Header(None)):
+    check_token(authorization)
+    try:
+        return ok(persona_payload())
+    except Exception as exc:
+        log("读人设失败：%s" % exc)
+        raise HTTPException(500, "读人设失败：%s" % exc) from exc
+
+
+@app.put("/api/persona")
+async def put_persona(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    content = body.get("content")
+    if not isinstance(content, str):
+        raise HTTPException(400, "content 必须是字符串")
+    text = content.strip()
+    if not text:
+        raise HTTPException(400, "人设不能为空")
+    if len(text) > PERSONA_MAX_CHARS:
+        raise HTTPException(400, "超过 %d 字上限（现在 %d 字）" % (PERSONA_MAX_CHARS, len(text)))
+    try:
+        backup = backup_persona()
+        write_persona(text)
+    except Exception as exc:
+        log("保存人设失败：%s" % exc)
+        raise HTTPException(500, "保存失败：%s" % exc) from exc
+    log("人设已保存：%d 字，备份 %s" % (len(text), backup or "（首次）"))
+    data = persona_payload()
+    data["backup"] = backup
+    return ok(data)
+
+
+@app.get("/api/persona/backups")
+async def persona_backups(authorization: str | None = Header(None)):
+    check_token(authorization)
+    items = []
+    for p in sorted(
+        PERSONA_FILE.parent.glob(PERSONA_FILE.name + ".bak-*"),
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    ):
+        st = p.stat()
+        items.append(
+            {
+                "name": p.name,
+                "size": st.st_size,
+                "updated_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        )
+    return ok({"items": items})
+
+
+@app.post("/api/persona/restore")
+async def restore_persona(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    name = str(body.get("name") or "")
+    if not name.startswith(PERSONA_FILE.name + ".bak-"):
+        raise HTTPException(400, "备份文件名不对")
+    source = PERSONA_FILE.parent / name
+    if not source.exists():
+        raise HTTPException(404, "找不到这份备份：%s" % name)
+    try:
+        content = source.read_text(encoding="utf-8").strip()
+        if not content:
+            raise HTTPException(400, "这份备份是空的")
+        backup_persona()
+        write_persona(content)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log("恢复人设失败：%s" % exc)
+        raise HTTPException(500, "恢复失败：%s" % exc) from exc
+    log("人设已恢复到备份 %s" % name)
+    data = persona_payload()
+    data["restored_from"] = name
+    return ok(data)
+
+
+@app.post("/api/persona/reset")
+async def reset_persona(authorization: str | None = Header(None)):
+    check_token(authorization)
+    default = persona_default_text()
+    if not default.strip():
+        raise HTTPException(500, "拿不到内置默认人设")
+    try:
+        backup = backup_persona()
+        write_persona(default)
+    except Exception as exc:
+        log("恢复默认人设失败：%s" % exc)
+        raise HTTPException(500, "恢复失败：%s" % exc) from exc
+    log("人设已恢复默认，备份 %s" % (backup or "（首次）"))
+    data = persona_payload()
+    data["backup"] = backup
+    return ok(data)
+
+
+
 @app.get("/api/users")
 async def users(authorization: str | None = Header(None), from_: int = 0, limit: int = 50):
     check_token(authorization)

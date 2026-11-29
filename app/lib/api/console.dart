@@ -281,6 +281,30 @@ class ApiClient {
     }
   }
 
+  // ---------------- 大肥鱼性格（人设） ----------------
+
+  /// 读当前人设正文。人是存在服务器上的 persona.md，机器每次请求都读它。
+  Future<PersonaInfo> persona() async {
+    final body = await _get('/api/persona', readTimeout);
+    return PersonaInfo.fromJson(_dataMap(body));
+  }
+
+  /// 保存人设：后端会先备份旧文件再原子写。
+  Future<PersonaInfo> savePersona(String content) async {
+    final body = await _put(
+      '/api/persona',
+      <String, dynamic>{'content': content},
+      actionTimeout,
+    );
+    return PersonaInfo.fromJson(_dataMap(body));
+  }
+
+  /// 恢复成内置默认人设（后端也会先备份）。
+  Future<PersonaInfo> resetPersona() async {
+    final body = await _post('/api/persona/reset', <String, dynamic>{}, actionTimeout);
+    return PersonaInfo.fromJson(_dataMap(body));
+  }
+
   Future<Map<String, dynamic>> _get(String path, Duration timeout) async {
     final uri = _uri(path);
     try {
@@ -346,7 +370,34 @@ class ApiClient {
     }
   }
 
-  Map<String, dynamic> _decode(http.Response response, Uri uri) {    String text;
+  Future<Map<String, dynamic>> _put(
+    String path,
+    Map<String, dynamic> payload,
+    Duration timeout,
+  ) async {
+    final uri = _uri(path);
+    try {
+      final response = await _client
+          .put(
+            uri,
+            headers: <String, String>{
+              ..._headers,
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(timeout);
+      return _decode(response, uri);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      debugPrint('PUT $uri 失败: $e');
+      throw ApiException(describeNetworkError(e, uri));
+    }
+  }
+
+  Map<String, dynamic> _decode(http.Response response, Uri uri) {
+    String text;
     try {
       text = utf8.decode(response.bodyBytes);
     } catch (e) {

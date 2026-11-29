@@ -5,6 +5,7 @@ import '../app_state.dart';
 import '../appearance.dart';
 import '../widgets/ui.dart';
 import 'appearance.dart';
+import 'persona.dart';
 import 'update.dart';
 
 /// 设置主页：外观 / 服务器地址 / Token / 关于，点进去分别是二级页。
@@ -32,6 +33,8 @@ class SettingsPage extends StatelessWidget {
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: <Widget>[
+                    _PersonaTile(app: app),
+                    Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
                     ListTile(
                       leading: const Icon(Icons.palette_outlined),
                       title: const Text('外观'),
@@ -467,6 +470,65 @@ class _AboutPage extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 设置页第一行：大肥鱼性格。副标题是当前字数（进去改完回来会重新取一次）。
+class _PersonaTile extends StatefulWidget {
+  const _PersonaTile({required this.app});
+
+  final AppState app;
+
+  @override
+  State<_PersonaTile> createState() => _PersonaTileState();
+}
+
+class _PersonaTileState extends State<_PersonaTile> {
+  int? _count;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final info = await widget.app.api.persona();
+      if (!mounted) return;
+      setState(() {
+        _count = info.length;
+        _failed = false;
+      });
+    } on ApiException catch (e) {
+      debugPrint('取人设字数失败：${e.message}');
+      if (!mounted) return;
+      setState(() => _failed = true);
+    }
+  }
+
+  String get _subtitle {
+    if (_failed) return '点进去看看';
+    final count = _count;
+    return count == null ? '读取中…' : '$count 字';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.psychology_alt_outlined),
+      title: const Text('大肥鱼性格'),
+      subtitle: Text(_subtitle),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: () async {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => PersonaPage(app: widget.app)),
+        );
+        if (!mounted) return;
+        _refresh();
+      },
     );
   }
 }

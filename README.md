@@ -4,7 +4,7 @@
 
 Flutter Android App（Material 3，支持动态取色）+ 一个 FastAPI 控制台后端。
 
-当前版本：**0.3.1 (4)**
+当前版本：**0.4.0 (5)**
 
 仓库：<https://github.com/qmy666999/dafeiyu-console>（私有）
 下载：<https://github.com/qmy666999/dafeiyu-console/releases/latest>
@@ -25,7 +25,7 @@ dafeiyu-console/
 │   │   ├── app_state.dart      服务器地址 + Token
 │   │   ├── appearance.dart     明暗模式、主题色
 │   │   └── main.dart
-│   ├── test/            16 条测试
+│   ├── test/            18 条测试
 │   └── pubspec.yaml
 ├── backend/
 │   ├── console.py       控制台后端（FastAPI，默认 0.0.0.0:9200）
@@ -65,7 +65,7 @@ keyPassword=***
 出正式包后复制成两个名字，中文名给用户看、ASCII 名传服务器：
 
 ```powershell
-$v = "0.3.1"
+$v = "0.4.0"
 New-Item -ItemType Directory -Force dist | Out-Null
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\大肥鱼服务器-v$v.apk"
 Copy-Item build\app\outputs\flutter-apk\app-release.apk "dist\dafeiyu-console-v$v.apk"

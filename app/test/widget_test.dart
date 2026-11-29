@@ -22,15 +22,15 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '大肥鱼控制台',
       packageName: 'chat.dafeiyu.console',
-      version: '0.3.1',
-      buildNumber: '4',
+      version: '0.4.0',
+      buildNumber: '5',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final app = AppState();
     await app.load();
-    expect(app.appVersion, '0.3.1 (4)');
-    expect(app.appVersionLabel, '0.3.1 (4)');
+    expect(app.appVersion, '0.4.0 (5)');
+    expect(app.appVersionLabel, '0.4.0 (5)');
   });
 
   test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {
@@ -238,5 +238,31 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: SwitchingBar(state: state))));
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.textContaining('正在切换'), findsNothing);
+  });
+
+  group('大肥鱼性格', () {
+    test('PersonaInfo 解析：字数、更新时间、是否默认', () {
+      final info = PersonaInfo.fromJson(<String, dynamic>{
+        'content': '你是一只叫大肥鱼的小鱼……',
+        'length': 1284,
+        'updated_at': '2026-11-29 07:30:12',
+        'path': r'C:\matrix-ai\persona.md',
+        'is_default': false,
+      });
+      expect(info.length, 1284);
+      expect(info.clockLabel, '07:30:12');
+      expect(info.isDefault, isFalse);
+      expect(info.content.startsWith('你是一只'), isTrue);
+    });
+
+    test('PersonaInfo 缺 length 时按正文算，没 updated_at 时 clockLabel 为空', () {
+      final info = PersonaInfo.fromJson(<String, dynamic>{
+        'content': '一二三',
+        'is_default': true,
+      });
+      expect(info.length, 3);
+      expect(info.clockLabel, '');
+      expect(info.isDefault, isTrue);
+    });
   });
 }

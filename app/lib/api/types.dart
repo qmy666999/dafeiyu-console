@@ -343,3 +343,40 @@ class ProviderTestResult {
     );
   }
 }
+
+/// 大肥鱼人设（persona.md）。
+class PersonaInfo {
+  const PersonaInfo({
+    required this.content,
+    required this.length,
+    required this.updatedAt,
+    required this.path,
+    required this.isDefault,
+  });
+
+  final String content;
+  final int length;
+  final String updatedAt;
+  final String path;
+  final bool isDefault;
+
+  factory PersonaInfo.fromJson(Map<String, dynamic> d) {
+    final content = '${d['content'] ?? ''}';
+    return PersonaInfo(
+      content: content,
+      length: (d['length'] as num?)?.toInt() ?? content.trim().length,
+      updatedAt: '${d['updated_at'] ?? ''}',
+      path: '${d['path'] ?? ''}',
+      isDefault: d['is_default'] == true,
+    );
+  }
+
+  /// 07:30:12 这种时分秒，空的话不显示。
+  String get clockLabel {
+    if (updatedAt.isEmpty) {
+      return '';
+    }
+    final parts = updatedAt.split(' ');
+    return parts.length > 1 ? parts[1] : updatedAt;
+  }
+}

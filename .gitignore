@@ -41,3 +41,8 @@ Desktop.ini
 
 # 构建产物只在本地/服务器，不进 git
 dist/*.apk
+
+# 大肥鱼人设（可能含私人内容，不进库）
+persona.md
+persona.md.bak-*
+persona.md.tmp
