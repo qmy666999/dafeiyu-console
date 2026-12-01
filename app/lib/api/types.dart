@@ -256,6 +256,7 @@ class ModelSlot {
     required this.reachable,
     this.contextWindow,
     this.visionCapable = false,
+    this.exists,
   });
 
   final String provider;
@@ -266,6 +267,9 @@ class ModelSlot {
   final bool reachable;
   final int? contextWindow;
   final bool visionCapable;
+
+  /// true 已下载 / false 不在电脑上 / null 无法确认（连不上）
+  final bool? exists;
 
   static ModelSlot? maybe(Object? raw) {
     if (raw is! Map) return null;
@@ -280,6 +284,7 @@ class ModelSlot {
       reachable: d['reachable'] == true,
       contextWindow: (d['contextWindow'] as num?)?.toInt(),
       visionCapable: d['visionCapable'] == true,
+      exists: d['exists'] is bool ? d['exists'] as bool : null,
     );
   }
 

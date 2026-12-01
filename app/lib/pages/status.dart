@@ -8,6 +8,7 @@ import '../api/console.dart';
 import '../app_state.dart';
 import '../vision.dart';
 import '../switching.dart';
+import '../widgets/slot_picker.dart';
 import '../widgets/ui.dart';
 import 'access.dart';
 import 'admin_rooms.dart';
@@ -593,9 +594,9 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
           title: '对话模型',
           icon: Icons.forum_rounded,
           name: bot?.chat?.display.isEmpty ?? true
-              ? (bot?.chat?.model.isNotEmpty == true ? bot!.chat!.model : '还没读到对话模型')
+              ? (bot?.chat?.model.isNotEmpty == true ? bot!.chat!.model : '读取失败')
               : bot!.chat!.display,
-          subtitle: bot?.chatSubtitle ?? '还没读到对话模型',
+          subtitle: bot?.chatSubtitle ?? (bot == null ? '正在读取…' : '读取失败'),
           onPick: () => _openSlotSheet('chat'),
         ),
         const SizedBox(height: 10),
@@ -700,7 +701,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                   child: TabBarView(
                     children: <Widget>[
                       _sheetList(sheetContext, providers, 'chat'),
-                      _sheetList(sheetContext, providers, 'vision'),
+                      SlotPicker(app: widget.app, role: 'vision', onPicked: () => _refreshAll(silent: true)),
                     ],
                   ),
                 ),

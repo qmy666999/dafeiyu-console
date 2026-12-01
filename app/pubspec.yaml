@@ -1,5 +1,5 @@
-name: dafeiyu_console
-description: "大肥鱼控制台：手机端监控与控制大肥鱼服务"
+﻿name: dafeiyu_console
+description: "澶ц偉楸兼帶鍒跺彴锛氭墜鏈虹鐩戞帶涓庢帶鍒跺ぇ鑲ラ奔鏈嶅姟"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 0.11.1+15
+version: 0.11.3+17
 
 environment:
   sdk: ^3.13.7
@@ -35,7 +35,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   dynamic_color: ^2.1.0
-  # dynamic_color 回调给的是 material_ui 自己的 ColorScheme，要逐项搬过来
+  # dynamic_color 鍥炶皟缁欑殑鏄?material_ui 鑷繁鐨?ColorScheme锛岃閫愰」鎼繃鏉?
   material_ui: ^1.11.1
   http: ^1.6.0
   flutter_secure_storage: ^11.2.0

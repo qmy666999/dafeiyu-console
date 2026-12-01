@@ -42,3 +42,16 @@ bool defaultVisionFor(String model) {
   if (lower.contains('llava')) return true;
   return false;
 }
+
+
+/// 按名字判断看不了图的模型（true / false / null=不确定）。
+bool? isVisionModel(String name) {
+  final n = name.toLowerCase();
+  if (RegExp(r'(^|[-_.:/])(bge|embed|all-minilm|nomic-embed|rerank|whisper)([-_.:/]|$)').hasMatch(n)) {
+    return false;
+  }
+  if (RegExp(r'(vl|llava|moondream|minicpm-v|internvl|pixtral|gemma3|qwen2\.5-vl|qwen3-vl)').hasMatch(n)) {
+    return true;
+  }
+  return null;
+}
