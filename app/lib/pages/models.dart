@@ -372,7 +372,7 @@ class ModelsSectionState extends State<ModelsSection> {
       final prefs = await SharedPreferences.getInstance();
       final list = prefs.getStringList('models.collapsed');
       if (!mounted) return;
-      setState(() => _collapsed = list == null ? null : list.toSet());
+      setState(() => _collapsed = list?.toSet());
     } catch (e) {
       debugPrint('读折叠状态失败：$e');
     }
@@ -762,7 +762,11 @@ class _SegmentBar extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           for (int i = 0; i < labels.length; i++)
-            InkWell(
+            Semantics(
+              button: true,
+              selected: i == value,
+              label: labels[i],
+              child: InkWell(
               onTap: () => onChanged(i),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -777,6 +781,7 @@ class _SegmentBar extends StatelessWidget {
                     color: i == value ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
                   ),
                 ),
+              ),
               ),
             ),
         ],

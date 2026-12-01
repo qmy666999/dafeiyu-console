@@ -236,7 +236,7 @@ class _StorePageState extends State<StorePage> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: <Widget>[
-                for (final s in <String>['ollama', 'hf', 'builtin'])
+                for (final s in <String>['ollama', 'hf', 'offline'])
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(

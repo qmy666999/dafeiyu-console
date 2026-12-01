@@ -15,6 +15,7 @@ import 'admin_users.dart';
 import 'models.dart';
 import 'persona.dart';
 import 'search.dart';
+import 'store.dart';
 import 'tasks.dart';
 
 /// 首页（状态）：服务状态 + 当前模型 + 模型管理 + 机器信息 + 快捷操作，全在一块。
@@ -228,27 +229,14 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     try {
       final api = widget.app.api;
       final status = await api.status();
-      BotInfo? bot;
-      Object? botErr;
-      try {
-        bot = await api.bot();
-      } catch (e) {
-        botErr = e;
-        debugPrint('读取大肥鱼配置失败（状态仍可显示）：$e');
-      }
       if (!mounted) return;
+      // 状态一到就落地：机器数据 / 更新时间不再等 /api/bot
       setState(() {
         _status = status;
-        if (bot != null) {
-          _bot = bot;
-          _botError = null;
-        } else {
-          _botError = botErr is ApiException ? botErr.message : '$botErr';
-        }
-        _botLoading = false;
         _statusError = null;
         _updatedAt = DateTime.now();
       });
+      unawaited(_refreshBotOnly());
     } on ApiException catch (e) {
       debugPrint('刷新状态失败：$e');
       if (!mounted) return;
@@ -570,6 +558,16 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
           ),
           const Divider(height: 1, indent: 56),
           ListTile(
+            leading: Icon(Icons.storefront_rounded, color: scheme.primary),
+            title: const Text('模型商店'),
+            subtitle: const Text('搜 Ollama / HF，看大小再下载'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => StorePage(app: widget.app)),
+            ),
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
             leading: Icon(Icons.search_rounded, color: scheme.primary),
             title: const Text('消息搜索'),
             subtitle: const Text('翻聊天记录，按关键字查'),
@@ -650,7 +648,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   Future<void> _refreshBotOnly() async {
     setState(() => _botLoading = true);
     try {
-      final bot = await widget.app.api.bot();
+      final bot = await widget.app.api.bot().timeout(const Duration(seconds: 5));
       if (!mounted) return;
       setState(() {
         _bot = bot;
@@ -661,6 +659,13 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         _botError = e.message;
+        _botLoading = false;
+      });
+    } catch (e) {
+      // 任何异常都要落状态，否则就会卡在「正在读取…」里出不来
+      if (!mounted) return;
+      setState(() {
+        _botError = '读不到模型配置：$e';
         _botLoading = false;
       });
     }

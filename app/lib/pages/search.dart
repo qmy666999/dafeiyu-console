@@ -18,6 +18,8 @@ class SearchPage extends StatefulWidget {
 
 class _SearchPageState extends State<SearchPage> {
   final TextEditingController _keyword = TextEditingController();
+  /// 部分输入法（尤其中文）在组词未提交时 controller.text 还是空的，这里留一份 onChanged 的值兜底。
+  String _typed = '';
   final ScrollController _scroll = ScrollController();
 
   List<SearchHit> _hits = const <SearchHit>[];
@@ -68,9 +70,13 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _search({bool more = false}) async {
-    final keyword = _keyword.text.trim();
+    final typed = _keyword.text.trim().isEmpty ? _typed.trim() : _keyword.text.trim();
+    if (_keyword.text != typed && typed.isNotEmpty) {
+      _keyword.text = typed;
+    }
+    final keyword = typed;
     if (keyword.isEmpty) {
-      setState(() => _hint = '先打两个字再搜');
+      setState(() => _hint = '输入关键字再搜');
       return;
     }
     if (keyword.characters.length < 2) {
@@ -133,6 +139,7 @@ class _SearchPageState extends State<SearchPage> {
               children: <Widget>[
                 TextField(
                   controller: _keyword,
+                  onChanged: (value) => _typed = value,
                   textInputAction: TextInputAction.search,
                   onSubmitted: (_) => _search(),
                   decoration: InputDecoration(
@@ -194,7 +201,7 @@ class _SearchPageState extends State<SearchPage> {
                       padding: EdgeInsets.symmetric(vertical: 48),
                       child: Center(child: CircularProgressIndicator()),
                     )
-                  else if (_hits.isEmpty)
+                  else if (_hits.isEmpty && _hint == null)
                     EmptyCard(text: _lastQuery.isEmpty ? '输入关键字搜一下' : '没搜到「$_lastQuery」')
                   else ...<Widget>[
                     Padding(

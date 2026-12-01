@@ -7,8 +7,8 @@ const actions = process.argv.slice(2);
 const outDir = process.env.SHOT_DIR ?? 'screenshots';
 mkdirSync(outDir, { recursive: true });
 
-const WIDTH = 412;
-const HEIGHT = 915;
+const WIDTH = Number(process.env.PROBE_W || 412);
+const HEIGHT = Number(process.env.PROBE_H || 915);
 const DPR = 2;
 
 const targets = await (await fetch('http://127.0.0.1:9222/json')).json();
@@ -79,6 +79,14 @@ for (const action of actions) {
     await send('Input.insertText', { text: arg });
     await sleep(600);
     console.log('type', arg);
+  } else if (verb === 'longpress') {
+    const [x, y] = arg.split(',').map(Number);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await sleep(900);
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    await sleep(900);
+    console.log('longpress', x, y);
   } else if (verb === 'key') {
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: arg, windowsVirtualKeyCode: arg === 'Enter' ? 13 : 0 });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: arg, windowsVirtualKeyCode: arg === 'Enter' ? 13 : 0 });

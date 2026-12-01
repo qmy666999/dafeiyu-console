@@ -627,6 +627,9 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
     _baseUrl = TextEditingController(text: p?.baseUrl ?? '');
     _apiKey = TextEditingController();
     _modelInput = TextEditingController();
+    // 这个字段是后加的：不初始化就会 LateInitializationError（编辑页整屏崩）。
+    // 后端列表暂时不回传 ctxOverride，编辑时留空 = 保持原值。
+    _ctxOverride = TextEditingController();
     if (p != null) {
       _models.addAll(p.models);
       _vision = p.vision;
@@ -642,6 +645,7 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
     _baseUrl.dispose();
     _apiKey.dispose();
     _modelInput.dispose();
+    _ctxOverride.dispose();
     super.dispose();
   }
 

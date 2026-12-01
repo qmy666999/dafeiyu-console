@@ -67,6 +67,16 @@ class UpdateCheck {
 const String updateAppCnName = '大肥鱼服务器';
 
 /// 清单里的一个版本。字段和服务器上的 console.json 一一对应。
+
+/// changelog 允许「一行字符串」或「字符串数组」，也容忍其它类型（宁可少显示，不许崩）。
+String _asLines(Object? raw) {
+  if (raw is String) return raw;
+  if (raw is List) {
+    return raw.map((e) => e?.toString() ?? '').where((e) => e.trim().isNotEmpty).join('\n');
+  }
+  return '';
+}
+
 class UpdateManifest {
   UpdateManifest({
     required this.versionCode,
@@ -143,7 +153,7 @@ class UpdateManifest {
       sha256: digest.toUpperCase(),
       size: size is int ? size : 0,
       minVersionCode: minCode is int ? minCode : 0,
-      changelog: (json['changelog'] as String?) ?? '',
+      changelog: _asLines(json['changelog']),
       url: json['url'] as String?,
     );
   }
@@ -188,43 +198,63 @@ class UpdateService {
   }
 
   /// 并发探测三个源：每个 3 秒超时，谁先返回合法清单用谁。
+  ///
+  /// 失败时逐源报原因（数据格式错误 / 连接失败 / 非 200），**不再一律说「网络错误」**。
   Future<UpdateCheck> checkFromSources(List<UpdateSource> sources, {Duration perSource = const Duration(seconds: 3)}) async {
     if (sources.isEmpty) {
       throw UpdateException('没有可用的更新源（设置里关掉了自动检查？）');
     }
-    final pending = <Future<UpdateCheck>>[];
-    for (final source in sources) {
-      pending.add(_checkOne(source, perSource));
+    final settled = await Future.wait(
+      sources.map((source) async {
+        try {
+          return await _checkOne(source, perSource);
+        } catch (e) {
+          return e;
+        }
+      }),
+    );
+    for (final item in settled) {
+      if (item is UpdateCheck) return item;
     }
-    final done = <String>[];
-    try {
-      final result = await Future.any(pending).timeout(perSource + const Duration(milliseconds: 600));
-      return result;
-    } on TimeoutException {
-      throw UpdateException('三个源都连不上（每个都等了 ${perSource.inSeconds} 秒）', detail: done.join('；'));
-    } catch (e) {
-      // 全部失败：把最后一个错误抛出去，文案里带「都连不上」
-      throw UpdateException('三个源都连不上：$e');
+    final reasons = <String>[];
+    for (var i = 0; i < settled.length; i++) {
+      final err = settled[i];
+      reasons.add(err is UpdateException ? err.message : '${sources[i].label}：$err');
     }
+    throw UpdateException('每个源都没查到新版本：${reasons.join('；')}');
   }
 
   Future<UpdateCheck> _checkOne(UpdateSource source, Duration timeout) async {
     final uri = Uri.parse(source.manifestUrl);
+    final http.Response response;
     try {
-      final response = await _client.get(uri, headers: const <String, String>{'Cache-Control': 'no-cache'}).timeout(timeout);
-      final text = utf8.decode(response.bodyBytes, allowMalformed: true);
-      if (response.statusCode != 200) {
-        throw UpdateException('${source.label}：HTTP ${response.statusCode}', detail: snippetOf(text));
-      }
-      final decoded = json.decode(text);
-      if (decoded is! Map<String, dynamic>) {
-        throw UpdateException('${source.label}：返回的不是清单（可能是网页）', detail: snippetOf(text));
-      }
-      return UpdateCheck(manifest: UpdateManifest.fromJson(decoded), source: source);
-    } on UpdateException {
-      rethrow;
+      response = await _client
+          .get(uri, headers: const <String, String>{'Cache-Control': 'no-cache'})
+          .timeout(timeout);
+    } on TimeoutException {
+      throw UpdateException('${source.label}：连接超时（${timeout.inSeconds} 秒）');
     } catch (e) {
       throw UpdateException('${source.label}：${describeNetworkError(e, uri)}');
+    }
+    final text = utf8.decode(response.bodyBytes, allowMalformed: true);
+    if (response.statusCode != 200) {
+      throw UpdateException('${source.label}：HTTP ${response.statusCode}', detail: snippetOf(text));
+    }
+    final Object? decoded;
+    try {
+      decoded = json.decode(text);
+    } on FormatException catch (e) {
+      throw UpdateException('${source.label}：数据格式错误（不是合法 JSON）', detail: e.message);
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw UpdateException('${source.label}：数据格式错误（返回的不是清单，可能是网页）', detail: snippetOf(text));
+    }
+    try {
+      return UpdateCheck(manifest: UpdateManifest.fromJson(decoded), source: source);
+    } on FormatException catch (e) {
+      throw UpdateException('${source.label}：数据格式错误（${e.message}）', detail: snippetOf(text));
+    } catch (e) {
+      throw UpdateException('${source.label}：数据格式错误（$e）', detail: snippetOf(text));
     }
   }
 

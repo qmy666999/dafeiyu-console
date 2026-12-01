@@ -255,6 +255,7 @@ class ModelSlot {
     required this.enabled,
     required this.reachable,
     this.contextWindow,
+    this.outputWindow,
     this.visionCapable = false,
     this.exists,
   });
@@ -266,6 +267,9 @@ class ModelSlot {
   final bool enabled;
   final bool reachable;
   final int? contextWindow;
+
+  /// 最大输出（token）。后端老版本没有这个字段，就为 null。
+  final int? outputWindow;
   final bool visionCapable;
 
   /// true 已下载 / false 不在电脑上 / null 无法确认（连不上）
@@ -282,10 +286,26 @@ class ModelSlot {
       kind: text(d['kind']),
       enabled: d['enabled'] != false,
       reachable: d['reachable'] == true,
-      contextWindow: (d['contextWindow'] as num?)?.toInt(),
+      contextWindow: _ctxValue(d['contextWindow'], 0),
+      outputWindow: _ctxValue(d['contextWindow'], 1),
       visionCapable: d['visionCapable'] == true,
       exists: d['exists'] is bool ? d['exists'] as bool : null,
     );
+  }
+
+  /// 后端的 contextWindow 历史上出现过三种形态：数字、[ctx, out] 数组、
+  /// {context, output} 对象。这里统统兼容，避免一处类型不符就整页读取失败。
+  static int? _ctxValue(Object? raw, int index) {
+    if (raw is num) return index == 0 ? raw.toInt() : null;
+    if (raw is List && raw.isNotEmpty) {
+      final v = index < raw.length ? raw[index] : null;
+      return v is num ? v.toInt() : null;
+    }
+    if (raw is Map) {
+      final v = raw[index == 0 ? 'context' : 'output'];
+      return v is num ? v.toInt() : null;
+    }
+    return null;
   }
 
   /// 65536 → 64K；1048576 → 1M

@@ -165,6 +165,7 @@ class _VisionSwitch extends StatefulWidget {
 class _VisionSwitchState extends State<_VisionSwitch> {
   bool? _enabled;
   bool _busy = false;
+  String? _error;
 
   @override
   void initState() {
@@ -173,12 +174,18 @@ class _VisionSwitchState extends State<_VisionSwitch> {
   }
 
   Future<void> _load() async {
+    if (mounted) setState(() => _error = null);
     try {
-      final bot = await widget.app.api.bot();
+      final bot = await widget.app.api.bot().timeout(const Duration(seconds: 5));
       if (!mounted) return;
-      setState(() => _enabled = bot.visionSlot?.enabled == true);
+      setState(() {
+        _enabled = bot.visionSlot?.enabled == true;
+        _error = null;
+      });
     } catch (e) {
       debugPrint('读看图开关失败：$e');
+      if (!mounted) return;
+      setState(() => _error = e is ApiException ? e.message : '读不到后端：$e');
     }
   }
 
@@ -206,12 +213,14 @@ class _VisionSwitchState extends State<_VisionSwitch> {
     final enabled = _enabled;
     return SwitchListTile(
       value: enabled ?? false,
-      onChanged: enabled == null || _busy ? null : _toggle,
+      onChanged: _busy ? null : (enabled == null ? (_) => _load() : _toggle),
       title: const Text('用独立的看图模型'),
       subtitle: Text(
-        enabled == null
-            ? '正在读…'
-            : (enabled ? '图片先交给看图模型转述，再让对话模型回答' : '关掉时图片只交给对话模型（它支持看图才看得见）'),
+        _error != null
+            ? '读不到开关：$_error（点一下重试）'
+            : enabled == null
+                ? '正在读…'
+                : (enabled ? '图片先交给看图模型转述，再让对话模型回答' : '关掉时图片只交给对话模型（它支持看图才看得见）'),
         style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
       ),
     );
