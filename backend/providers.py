@@ -61,9 +61,16 @@ def default_vision(model: str | None) -> bool:
 
 
 def normalize_provider(p: dict) -> dict:
-    """补齐字段：vision 缺省时按模型推断（默认 false），enabled 默认开。"""
+    """补齐字段：vision 以已知模型表为准，查不到才按名字推断（默认 false）。
+
+    以前只在 vision 缺省时推断，结果客户端每次保存都把 vision 写成 true，
+    云端模型就被标成「支持看图」，发图直接丢给看不见图的模型。
+    """
     p.setdefault("enabled", True)
-    if p.get("vision") is None:
+    known = VISION_BY_MODEL.get(model_of(p))
+    if known is not None:
+        p["vision"] = known
+    elif p.get("vision") is None:
         p["vision"] = default_vision(model_of(p))
     else:
         p["vision"] = bool(p["vision"])
@@ -369,3 +376,69 @@ def _now_ms() -> int:
     import time
 
     return int(time.time() * 1000)
+
+# ---------------------------------------------------------------- 双槽位：对话 / 看图
+
+def _roles_of(cfg: dict) -> dict:
+    roles = cfg.get("roles") or {}
+    return roles if isinstance(roles, dict) else {}
+
+
+def default_roles(cfg: dict) -> dict:
+    """缺 roles 时用 active + activeModel 迁移出 chat，vision 默认关闭。"""
+    p = active(cfg)
+    chat = {"provider": (p or {}).get("id", ""), "model": model_of(p) if p else ""}
+    return {"chat": chat, "vision": {"enabled": False, "provider": "", "model": ""}}
+
+
+def roles_of(cfg: dict | None = None) -> dict:
+    cfg = cfg or load()
+    roles = _roles_of(cfg)
+    fallback = default_roles(cfg)
+    chat = roles.get("chat") if isinstance(roles.get("chat"), dict) else {}
+    vision = roles.get("vision") if isinstance(roles.get("vision"), dict) else {}
+    chat_out = {
+        "provider": (chat.get("provider") or fallback["chat"]["provider"] or ""),
+        "model": (chat.get("model") or fallback["chat"]["model"] or ""),
+    }
+    vision_out = {
+        "enabled": bool(vision.get("enabled", False)),
+        "provider": str(vision.get("provider") or ""),
+        "model": str(vision.get("model") or ""),
+    }
+    return {"chat": chat_out, "vision": vision_out}
+
+
+def role_target(cfg: dict, role: str) -> tuple[dict | None, str]:
+    """返回 (provider, model)。role = chat | vision。"""
+    roles = roles_of(cfg)
+    item = roles.get(role) or {}
+    pid = item.get("provider") or ""
+    p = find(cfg, pid) if pid else None
+    if p is None:
+        p = active(cfg)
+    model = item.get("model") or (model_of(p) if p else "")
+    return p, model
+
+
+def vision_state(cfg: dict | None = None) -> dict:
+    """给接口用：两个槽位的当前状态 + mode（direct / relay / off）。"""
+    cfg = cfg or load()
+    roles = roles_of(cfg)
+    chat_p, chat_model = role_target(cfg, "chat")
+    vis_p, vis_model = role_target(cfg, "vision")
+    vis_enabled = roles["vision"]["enabled"]
+
+    chat_vision = bool((chat_p or {}).get("vision")) or default_vision(chat_model)
+    same = bool(vis_enabled and vis_p and chat_p and vis_p.get("id") == chat_p.get("id") and vis_model == chat_model)
+    if same and chat_vision:
+        mode = "direct"
+    elif vis_enabled and vis_p and vis_model:
+        mode = "relay"
+    else:
+        mode = "off"
+    return {
+        "chat": {"provider": (chat_p or {}).get("id", ""), "model": chat_model, "visionCapable": chat_vision},
+        "vision": {"enabled": vis_enabled, "provider": (vis_p or {}).get("id", ""), "model": vis_model},
+        "mode": mode,
+    }

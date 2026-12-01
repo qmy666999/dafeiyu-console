@@ -1,0 +1,47 @@
+{
+  "active_provider": "local-ollama",
+  "providers": [
+    {
+      "id": "local-ollama",
+      "name": "本机 Ollama",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key": "",
+      "models": [
+        "qwen3:14b",
+        "r1-14b-dsh:latest",
+        "deepseek-r1:8b",
+        "deepseek-r1:14b",
+        "bge-m3:latest"
+      ],
+      "active_model": "qwen3:14b",
+      "vision": true,
+      "vision_model": "qwen3-vl:4b",
+      "enabled": true
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "",
+      "models": [
+        "deepseek-chat"
+      ],
+      "active_model": "deepseek-chat",
+      "vision": false,
+      "vision_model": "",
+      "enabled": true,
+      "balance_adapter": "deepseek"
+    }
+  ],
+  "roles": {
+    "chat": {
+      "provider": "local-ollama",
+      "model": "qwen3:14b"
+    },
+    "vision": {
+      "enabled": true,
+      "provider": "local-ollama",
+      "model": "qwen3-vl:4b"
+    }
+  }
+}

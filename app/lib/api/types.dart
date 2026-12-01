@@ -173,6 +173,9 @@ class BotInfo {
     this.providerName,
     this.providerKind,
     this.vision,
+    this.chat,
+    this.visionSlot,
+    this.mode,
   });
 
   final String model;
@@ -183,6 +186,13 @@ class BotInfo {
   final String? providerName;
   final String? providerKind;
   final bool? vision;
+
+  /// 双槽位：对话模型 / 看图模型。
+  final ModelSlot? chat;
+  final ModelSlot? visionSlot;
+
+  /// direct = 主模型自己看图；relay = 看图模型转述；off = 没有独立看图。
+  final String? mode;
 
   factory BotInfo.fromJson(Map<String, dynamic> d) {
     final provider = d['provider'];
@@ -197,8 +207,92 @@ class BotInfo {
       providerName: providerName is String && providerName.isNotEmpty ? providerName : null,
       providerKind: providerKind is String && providerKind.isNotEmpty ? providerKind : null,
       vision: d['vision'] is bool ? d['vision'] as bool : null,
+      chat: ModelSlot.maybe(d['chat']),
+      visionSlot: ModelSlot.maybe(d['vision']),
+      mode: d['mode'] is String ? d['mode'] as String : null,
     );
   }
+
+  bool get visionStandalone => visionSlot?.enabled == true;
+
+  /// 「云端 · 上下文 64K · 输出 8K」
+  String get chatSubtitle {
+    final slot = chat;
+    if (slot == null || slot.model.isEmpty) return '还没读到对话模型';
+    final bits = <String>[
+      slot.kind.isEmpty ? '未知位置' : slot.kind,
+      if (slot.contextWindow != null) '上下文 ${slot.contextLabel}',
+    ];
+    return bits.join(' · ');
+  }
+
+  /// 「本机 · 可达 · 转述模式」/「未设置 · 发图时会提示看不清」
+  String get visionSubtitle {
+    final slot = visionSlot;
+    if (slot == null || !slot.enabled || slot.model.isEmpty) {
+      return '未设置 · 发图时会提示看不清';
+    }
+    final bits = <String>[
+      slot.kind.isEmpty ? '未知位置' : slot.kind,
+      slot.reachable ? '可达' : '连不上',
+      switch (mode) {
+        'relay' => '转述模式',
+        'direct' => '主模型自己看',
+        _ => '已关闭',
+      },
+    ];
+    return bits.join(' · ');
+  }
+}
+
+/// providers.json 里 roles.chat / roles.vision 的一份快照。
+class ModelSlot {
+  const ModelSlot({
+    required this.provider,
+    required this.providerName,
+    required this.model,
+    required this.kind,
+    required this.enabled,
+    required this.reachable,
+    this.contextWindow,
+    this.visionCapable = false,
+  });
+
+  final String provider;
+  final String providerName;
+  final String model;
+  final String kind;
+  final bool enabled;
+  final bool reachable;
+  final int? contextWindow;
+  final bool visionCapable;
+
+  static ModelSlot? maybe(Object? raw) {
+    if (raw is! Map) return null;
+    final d = raw.cast<String, dynamic>();
+    String text(Object? v) => v is String ? v.trim() : '';
+    return ModelSlot(
+      provider: text(d['provider']),
+      providerName: text(d['providerName']),
+      model: text(d['model']),
+      kind: text(d['kind']),
+      enabled: d['enabled'] != false,
+      reachable: d['reachable'] == true,
+      contextWindow: (d['contextWindow'] as num?)?.toInt(),
+      visionCapable: d['visionCapable'] == true,
+    );
+  }
+
+  /// 65536 → 64K；1048576 → 1M
+  String get contextLabel {
+    final n = contextWindow;
+    if (n == null || n <= 0) return '未知';
+    if (n >= 1048576) return '${(n / 1048576).toStringAsFixed(0)}M';
+    if (n >= 1024) return '${(n / 1024).round()}K';
+    return '$n';
+  }
+
+  String get display => providerName.isEmpty ? model : '$providerName · $model';
 }
 
 class PullProgress {

@@ -14,6 +14,7 @@
 
 import asyncio
 import base64
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -119,6 +120,101 @@ DEFAULT_MODEL = (
     or os.environ.get("DEFAULT_MODEL", "qwen3:14b")
 )
 VISION_UNSUPPORTED_REPLY = "我现在用的这个模型看不了图，换回本地的就能看。"
+
+
+# ---------- 双槽位：对话模型 / 看图模型 ----------
+# 看图模型的提示词写死，不给用户改：一改就容易开始脑补。
+VISION_DESC_PROMPT = (
+    "只描述你在图里直接看到的东西，一句话，不超过 30 个字。"
+    "不要推测用途、不要补充背景、不要编造文字内容。看不清就直接说「看不清」。"
+)
+VISION_TIMEOUT = 20.0
+VISION_DESC_CACHE = OrderedDict()  # mxc -> 描述，LRU 128
+VISION_DESC_MAX = 128
+VISION_BLIND_TEXT = "[用户发了一张图片，但我这会儿看不清]"
+
+
+def _vision_cache_get(key):
+    if not key:
+        return None
+    value = VISION_DESC_CACHE.get(key)
+    if value is None:
+        return None
+    VISION_DESC_CACHE.move_to_end(key)
+    return value
+
+
+def _vision_cache_put(key, value):
+    if not key or not value:
+        return
+    VISION_DESC_CACHE[key] = value
+    VISION_DESC_CACHE.move_to_end(key)
+    while len(VISION_DESC_CACHE) > VISION_DESC_MAX:
+        VISION_DESC_CACHE.popitem(last=False)
+
+
+def vision_slots():
+    """读一次配置，返回 (chat_p, chat_model, vis_p, vis_model, enabled, mode)。"""
+    cfg = prov.load() if prov is not None else {}
+    chat_p, chat_model = prov.role_target(cfg, "chat")
+    roles = prov.roles_of(cfg)
+    vis_p, vis_model = prov.role_target(cfg, "vision")
+    enabled = bool(roles["vision"]["enabled"])
+    state = prov.vision_state(cfg)
+    return chat_p, chat_model, vis_p, vis_model, enabled, state["mode"]
+
+
+async def describe_image(p, model, img):
+    """调看图模型拿一句话描述；失败就抛，调用方负责降级。"""
+    b64 = base64.b64encode(img).decode()
+    messages = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": VISION_DESC_PROMPT},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}},
+        ],
+    }]
+    text = await prov.chat_once(p, messages, model=model, timeout=VISION_TIMEOUT)
+    return (text or "").strip()
+
+
+async def image_answer(chat_p, chat_model, vis_p, vis_model, enabled, mode, img, caption, mxc_key):
+    """按三种情况决定怎么回答一张图，永远返回一段可以发出去的文本。"""
+    if mode == "direct":
+        # 主模型自己就能看图：原图直接发进去，不走转述
+        b64 = base64.b64encode(img).decode()
+        messages = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": caption or "用中文说说这张图里有什么，重点说人/物品/文字，简短一点。"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}},
+            ],
+        }]
+        return await prov.chat_once(chat_p, messages, model=chat_model, timeout=VISION_TIMEOUT)
+
+    described = _vision_cache_get(mxc_key)
+    if described is None and mode == "relay" and vis_p is not None and vis_model:
+        try:
+            described = await describe_image(vis_p, vis_model, img)
+            _vision_cache_put(mxc_key, described)
+            log.info("看图完成：%s", described[:40])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("看图失败: %s", exc)
+
+    if described:
+        user_text = "[用户发了一张图片，内容是：%s]" % described
+    else:
+        user_text = VISION_BLIND_TEXT
+    if caption:
+        user_text += " " + caption
+
+    base = room_system.get("", SYSTEM_PROMPT)
+    sys_prompt = feiyu_persona.build_system_prompt(base) if feiyu_persona is not None else SYSTEM_PROMPT
+    msgs = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": user_text + "\n\n用你自己的话回我，一到三条短句。"},
+    ]
+    return await prov.chat_once(chat_p, msgs, model=chat_model)
 SYSTEM_PROMPT = os.environ.get(
     "SYSTEM_PROMPT", "你是用户的私人助手，用中文回答，简洁直接。"
 )
@@ -494,46 +590,39 @@ async def handle_image(client, room, event, names):
     if hit:
         await send_md(client, room.room_id, ACCESS_BLOCKED_REPLY)
         return
-    question = caption or "用中文说说这张图里有什么，重点说人/物品/文字。简短一点。"
-
-    # 当前供应商看不了图：连下载都省了，直接在群里说清楚，别硬发也别让模型瞎猜
-    p_now = current_provider()
-    if not (p_now or {}).get("vision"):
-        log.info("当前供应商 %s 不支持看图，直接回拒（不发请求）", (p_now or {}).get("id"))
-        await send_md(client, room.room_id, VISION_UNSUPPORTED_REPLY)
+    chat_p, chat_model, vis_p, vis_model, enabled, mode = vision_slots()
+    if chat_p is None:
+        await send_md(client, room.room_id, "现在没配模型，先让我看看 providers.json。")
         return
 
     async with room_locks[room.room_id]:
         try:
             img = await _download_media(client, url)
-            if not img:
-                await send_md(client, room.room_id, "图片没下载下来…要不要重发一次？")
-                return
-            answer = await vision_chat(img, question)
-        except Exception as exc:
-            log.exception("识图失败")
-            if feiyu_persona is not None:
-                feiyu_persona.note_error()
-            await send_md(client, room.room_id, "图片我看到了，但脑子没转过来：`%s`" % exc)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("下载图片失败：%s", exc)
+            img = None
+        if not img:
+            await send_md(client, room.room_id, "图片没下载下来…要不要重发一次？")
             return
-
-        answer = (answer or "").strip() or "图我看到了，但一时说不出重点。"
-        # 用大肥鱼的口吻再包一层
         try:
-            model = current_model(room.room_id)
-            base = room_system.get(room.room_id, SYSTEM_PROMPT)
-            sys_prompt = base
-            if feiyu_persona is not None:
-                sys_prompt = feiyu_persona.build_system_prompt(base)
-            msgs = [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": "（我刚看了一张图片，视觉模型看到的是：%s）用你自己的话回我，一到三条短句，但必须让我知道图里有什么、写了什么字，别只说感受，也别复述这段说明。" % answer},
-            ]
-            voiced = await once_chat(model, msgs)
-            if voiced and voiced.strip():
-                answer = voiced.strip()
-        except Exception:
-            log.warning("识图润色失败，直接用原始描述", exc_info=True)
+            answer = await image_answer(chat_p, chat_model, vis_p, vis_model, enabled, mode, img, caption, url)
+        except Exception as exc:  # noqa: BLE001
+            # 看图这条路彻底失败也不能让整条回复失败：退回纯文字版
+            log.warning("看图失败: %s", exc)
+            try:
+                base = room_system.get(room.room_id, SYSTEM_PROMPT)
+                sys_prompt = feiyu_persona.build_system_prompt(base) if feiyu_persona is not None else SYSTEM_PROMPT
+                answer = await prov.chat_once(
+                    chat_p,
+                    [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": VISION_BLIND_TEXT + "\n\n用你自己的话回我一句，别报错。"},
+                    ],
+                    model=chat_model,
+                )
+            except Exception:  # noqa: BLE001
+                answer = "图我收到了，但这会儿看不清，也不方便多说。"
+
 
         final, stickers = extract_stickers(answer)
         final = _tidy_text(final)

@@ -133,6 +133,23 @@ curl -H "Authorization: Bearer wrong" http://127.0.0.1:9200/api/status   # 401
     长按可编辑 / 删除（当前在用的不给删）。右上角 `＋` 打开新增页。
 - **设置**：外观、服务器地址、Token、关于，都是二级页。
 
+## 双模型分工
+
+对话模型和看图模型是两个独立槽位，存在 `providers.json` 的 `roles` 里：
+
+```json
+"roles": {
+  "chat":   { "provider": "deepseek",     "model": "deepseek-chat" },
+  "vision": { "enabled": true, "provider": "local-ollama", "model": "qwen3-vl:4b" }
+}
+```
+
+- 文字消息只走 `roles.chat`。
+- 图片消息三种路径：`direct`（主模型自己支持看图，原图直发）、`relay`（看图模型先描述，再把描述交给对话模型）、
+  `off`（没配或失败，降级成「看不清」照样用文字回）。
+- 看图提示词写死、20 秒超时、同一张图只描述一次（LRU 128）；看图失败**不影响**文字回复。
+- 状态页两张卡各自「换」，设置页有「用独立的看图模型」开关，看图 Tab 里有「测试看图」。
+
 ## 对话规则（谁能和它说话）
 
 状态页服务区第 5 行「对话规则」进设置页：

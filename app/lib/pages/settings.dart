@@ -73,6 +73,13 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 18),
+              const SectionLabel('看图'),
+              Card.outlined(
+                margin: EdgeInsets.zero,
+                clipBehavior: Clip.antiAlias,
+                child: _VisionSwitch(app: app),
+              ),
+              const SizedBox(height: 18),
               const SectionLabel('关于'),
               Card.outlined(
                 margin: EdgeInsets.zero,
@@ -143,6 +150,71 @@ class SettingsPage extends StatelessWidget {
 }
 
 /// 服务器地址 + Token + 测试连接 + 保存。
+class _VisionSwitch extends StatefulWidget {
+  const _VisionSwitch({required this.app});
+
+  final AppState app;
+
+  @override
+  State<_VisionSwitch> createState() => _VisionSwitchState();
+}
+
+class _VisionSwitchState extends State<_VisionSwitch> {
+  bool? _enabled;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final bot = await widget.app.api.bot();
+      if (!mounted) return;
+      setState(() => _enabled = bot.visionSlot?.enabled == true);
+    } catch (e) {
+      debugPrint('读看图开关失败：$e');
+    }
+  }
+
+  Future<void> _toggle(bool value) async {
+    setState(() {
+      _enabled = value;
+      _busy = true;
+    });
+    try {
+      await widget.app.api.setVisionEnabled(value);
+      if (!mounted) return;
+      showCapsuleToast(context, value ? '图片会先交给看图模型转述' : '图片只交给对话模型');
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _enabled = !value);
+      showCapsuleToast(context, '没改成：${e.message}', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final enabled = _enabled;
+    return SwitchListTile(
+      value: enabled ?? false,
+      onChanged: enabled == null || _busy ? null : _toggle,
+      title: const Text('用独立的看图模型'),
+      subtitle: Text(
+        enabled == null
+            ? '正在读…'
+            : (enabled ? '图片先交给看图模型转述，再让对话模型回答' : '关掉时图片只交给对话模型（它支持看图才看得见）'),
+        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
 class _ServerPage extends StatefulWidget {
   const _ServerPage({required this.app, required this.focusToken});
 

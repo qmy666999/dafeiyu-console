@@ -735,12 +735,44 @@ async def bot_info(authorization: str | None = Header(None)):
     key = bot_model_key()
     cfg = load_cfg()
     active = prov.active(cfg) or {}
+    state = prov.vision_state(cfg)
+    chat_p = prov.find(cfg, state["chat"]["provider"]) or active
+    vis_p = prov.find(cfg, state["vision"]["provider"])
+    ctx = None
+    try:
+        ctx = provider_meta_mod.CONTEXT_TABLE.get(state["chat"]["model"]) or None
+    except Exception:  # noqa: BLE001
+        ctx = None
+    reachable = False
+    if vis_p is not None and state["vision"]["model"]:
+        if provider_kind(vis_p) == "本机":
+            try:
+                async with httpx.AsyncClient(timeout=5) as c:
+                    tags = (await c.get(OLLAMA + "/api/tags")).json()
+                reachable = any(m.get("name") == state["vision"]["model"] for m in tags.get("models", []))
+            except Exception:  # noqa: BLE001
+                reachable = False
+        else:
+            reachable = bool(vis_p.get("base_url"))
+    state["chat"].update({
+        "providerName": (chat_p or {}).get("name") or "未配置",
+        "kind": provider_kind(chat_p) if chat_p else "",
+        "contextWindow": ctx,
+    })
+    state["vision"].update({
+        "providerName": (vis_p or {}).get("name") or "",
+        "kind": provider_kind(vis_p) if vis_p else "",
+        "reachable": reachable,
+    })
     return ok({
         "model": settings.get("model") or env.get(key, prov.model_of(active) or "未知"),
+        "chat": state["chat"],
+        "vision": state["vision"],
+        "mode": state["mode"],
         "provider": active.get("id") or "",
         "providerName": active.get("name") or "未配置",
         "providerKind": provider_kind(active) if active else "",
-        "vision": bool(active.get("vision")),
+        "visionCapable": bool(active.get("vision")),
         "persona": env.get("BOT_DISPLAY_NAME") or "大肥鱼",
         "personaFile": str(BASE / "bot" / "feiyu_persona.py"),
         "running": bot_running(),
@@ -759,6 +791,9 @@ async def set_bot_model(body: dict, authorization: str | None = Header(None)):
     model = (body or {}).get("model")
     if not model:
         raise HTTPException(400, "缺少 model")
+    role = ((body or {}).get("role") or "chat").strip()
+    if role not in ("chat", "vision"):
+        raise HTTPException(400, "role 只能是 chat 或 vision")
 
     cfg = load_cfg()
     pid = ((body or {}).get("provider") or cfg.get("active_provider") or "").strip()
@@ -779,9 +814,21 @@ async def set_bot_model(body: dict, authorization: str | None = Header(None)):
     elif p.get("models") and model not in p["models"]:
         raise HTTPException(400, "%s 没有模型 %s（它有：%s）" % (p.get("name") or pid, model, "、".join(p["models"][:8])))
 
-    cfg["active_provider"] = pid
-    p["active_model"] = model
+    roles = cfg.get("roles")
+    if not isinstance(roles, dict):
+        roles = prov.default_roles(cfg)
+    roles[role] = {"provider": pid, "model": model}
+    if role == "vision":
+        roles["vision"]["enabled"] = True
+    else:
+        cfg["active_provider"] = pid
+        p["active_model"] = model
+    cfg["roles"] = roles
     save_cfg(cfg)
+    if role == "vision":
+        log("切看图模型 -> %s / %s（不重启，下一条消息生效）" % (pid, model))
+        return ok({"role": "vision", "provider": pid, "name": p.get("name"),
+                   "model": model, "enabled": True, "restarted": False})
 
     key = bot_model_key()
     edit_env_line(BOT_ENV, key, model)
@@ -800,6 +847,89 @@ async def set_bot_model(body: dict, authorization: str | None = Header(None)):
     log("切模型 -> %s / %s（不重启，下一条消息生效）" % (pid, model))
     return ok({"provider": pid, "name": p.get("name"), "model": model,
                "vision": bool(p.get("vision")), "key": key, "restarted": False})
+
+
+@app.post("/api/bot/vision")
+async def set_bot_vision(body: dict, authorization: str | None = Header(None)):
+    check_token(authorization)
+    enabled = (body or {}).get("enabled")
+    if enabled is None:
+        raise HTTPException(400, "缺少 enabled")
+    cfg = load_cfg()
+    roles = cfg.get("roles")
+    if not isinstance(roles, dict):
+        roles = prov.default_roles(cfg)
+    vision = roles.get("vision") if isinstance(roles.get("vision"), dict) else {}
+    vision["enabled"] = bool(enabled)
+    vision.setdefault("provider", "")
+    vision.setdefault("model", "")
+    roles["vision"] = vision
+    cfg["roles"] = roles
+    save_cfg(cfg)
+    log("看图模型开关 -> %s（不重启）" % ("开" if enabled else "关"))
+    return ok({"enabled": bool(enabled)})
+
+
+_VISION_TEST_PNG = None
+
+
+def _vision_test_png() -> bytes:
+    """内置测试图：白底 + 红圆 + 蓝方块，纯 stdlib 生成，不落盘。"""
+    global _VISION_TEST_PNG
+    if _VISION_TEST_PNG is not None:
+        return _VISION_TEST_PNG
+    import struct as _struct
+    import zlib as _zlib
+
+    w = h = 240
+    px = [[(255, 255, 255) for _ in range(w)] for _ in range(h)]
+    cx, cy, r2 = 90, 90, 50 * 50
+    for y in range(h):
+        for x in range(w):
+            if (x - cx) ** 2 + (y - cy) ** 2 <= r2:
+                px[y][x] = (220, 40, 40)
+    for y in range(130, 210):
+        for x in range(140, 220):
+            px[y][x] = (40, 80, 220)
+    raw = b"".join(b"\x00" + bytes(v for p in row for v in p) for row in px)
+
+    def chunk(t, d):
+        return _struct.pack(">I", len(d)) + t + d + _struct.pack(">I", _zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", _struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", _zlib.compress(raw, 9))
+    png += chunk(b"IEND", b"")
+    _VISION_TEST_PNG = png
+    return png
+
+
+@app.post("/api/bot/vision/test")
+async def test_bot_vision(authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = load_cfg()
+    state = prov.vision_state(cfg)
+    vis_p = prov.find(cfg, state["vision"]["provider"])
+    model = state["vision"]["model"]
+    if vis_p is None or not model:
+        raise HTTPException(400, "还没配看图模型：先在「看图模型」里选一个")
+    image = _vision_test_png()
+    b64 = __import__("base64").b64encode(image).decode()
+    messages = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "只描述你在图里直接看到的东西，一句话，不超过 30 个字。看不清就说「看不清」。"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64}},
+        ],
+    }]
+    started = time.time()
+    try:
+        text = await prov.chat_once(vis_p, messages, model=model, timeout=30)
+    except prov.ProviderError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    ms = int((time.time() - started) * 1000)
+    log("测试看图 -> %s / %s：%d ms" % (vis_p.get("id"), model, ms))
+    return ok({"description": (text or "").strip(), "ms": ms, "provider": vis_p.get("id"), "model": model})
 
 
 @app.post("/api/bot/restart")

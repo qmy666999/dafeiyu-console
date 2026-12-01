@@ -122,6 +122,29 @@ class ApiClient {
   // ---------------- 模型供应商 ----------------
 
   /// 全部供应商。api_key 一律是后端脱敏后的值。
+  /// 切某个槽位（role = chat | vision），不重启机器人。
+  Future<void> setBotModel(String role, String provider, String model) async {
+    await _post('/api/bot/model', <String, dynamic>{
+      'role': role,
+      'provider': provider,
+      'model': model,
+    }, actionTimeout);
+  }
+
+  /// 开关「用独立的看图模型」。
+  Future<void> setVisionEnabled(bool enabled) async {
+    await _post('/api/bot/vision', <String, dynamic>{'enabled': enabled}, actionTimeout);
+  }
+
+  /// 用内置测试图跑一遍看图模型。
+  Future<(String, int)> visionTest() async {
+    final body = await _post('/api/bot/vision/test', <String, dynamic>{}, actionTimeout);
+    final d = _dataMap(body);
+    final text = d['description'] is String ? d['description'] as String : '';
+    final ms = (d['ms'] as num?)?.toInt() ?? 0;
+    return (text, ms);
+  }
+
   Future<List<ProviderInfo>> providers() async {
     final body = await _get('/api/providers', readTimeout);
     final data = body['data'];

@@ -22,15 +22,15 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '大肥鱼控制台',
       packageName: 'chat.dafeiyu.console',
-      version: '0.8.1',
-      buildNumber: '11',
+      version: '0.11.0',
+      buildNumber: '14',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final app = AppState();
     await app.load();
-    expect(app.appVersion, '0.8.1 (11)');
-    expect(app.appVersionLabel, '0.8.1 (11)');
+    expect(app.appVersion, '0.11.0 (14)');
+    expect(app.appVersionLabel, '0.11.0 (14)');
   });
 
   test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {
@@ -401,4 +401,46 @@ void main() {
       expect(room.freeEstimate, '无法估算');
       expect(room.suspicious, isTrue);
     });
-  });}
+  });
+  test('双槽位：/api/bot 的 chat 与 vision 两段能解析出上下文和模式', () {
+    final bot = BotInfo.fromJson(<String, dynamic>{
+      'model': 'deepseek-chat',
+      'persona': '大肥鱼',
+      'running': true,
+      'chat': <String, dynamic>{
+        'provider': 'deepseek',
+        'providerName': 'DeepSeek',
+        'model': 'deepseek-chat',
+        'kind': '云端',
+        'contextWindow': 65536,
+        'visionCapable': false,
+      },
+      'vision': <String, dynamic>{
+        'enabled': true,
+        'provider': 'local-ollama',
+        'providerName': '本机 Ollama',
+        'model': 'qwen3-vl:4b',
+        'kind': '本机',
+        'reachable': true,
+      },
+      'mode': 'relay',
+    });
+    expect(bot.visionStandalone, isTrue);
+    expect(bot.chat!.contextLabel, '64K');
+    expect(bot.chat!.display, 'DeepSeek · deepseek-chat');
+    expect(bot.visionSlot!.display, '本机 Ollama · qwen3-vl:4b');
+    expect(bot.visionSubtitle, '本机 · 可达 · 转述模式');
+    expect(bot.chatSubtitle, '云端 · 上下文 64K');
+  });
+
+  test('看图槽位没配时给出「未设置」的说明', () {
+    final bot = BotInfo.fromJson(<String, dynamic>{
+      'model': 'deepseek-chat',
+      'persona': '大肥鱼',
+      'running': true,
+      'mode': 'off',
+    });
+    expect(bot.visionStandalone, isFalse);
+    expect(bot.visionSubtitle, '未设置 · 发图时会提示看不清');
+  });
+}
