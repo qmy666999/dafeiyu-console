@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import '../admin_cache.dart';
 import '../api/console.dart';
 import '../app_state.dart';
-import '../vision.dart';
 import '../switching.dart';
 import '../widgets/slot_picker.dart';
 import '../widgets/ui.dart';
@@ -40,6 +39,8 @@ class StatusPage extends StatefulWidget {
 class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   AppStatus? _status;
   BotInfo? _bot;
+  String? _botError;
+  bool _botLoading = true;
   PersonaInfo? _persona;
   AccessInfo? _access;
   String? _statusError;
@@ -228,15 +229,23 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       final api = widget.app.api;
       final status = await api.status();
       BotInfo? bot;
+      Object? botErr;
       try {
         bot = await api.bot();
       } catch (e) {
+        botErr = e;
         debugPrint('读取大肥鱼配置失败（状态仍可显示）：$e');
       }
       if (!mounted) return;
       setState(() {
         _status = status;
-        if (bot != null) _bot = bot;
+        if (bot != null) {
+          _bot = bot;
+          _botError = null;
+        } else {
+          _botError = botErr is ApiException ? botErr.message : '$botErr';
+        }
+        _botLoading = false;
         _statusError = null;
         _updatedAt = DateTime.now();
       });
@@ -587,31 +596,74 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   /// 「大肥鱼正在用」：供应商 · 模型 + 位置 / 看图 + [换]。
   Widget _modelCards(AppStatus? status) {
     final bot = _bot;
+    if (bot == null && _botLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 18),
+        child: Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+      );
+    }
+    if (bot == null) {
+      return Card.filled(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.error_outline_rounded, color: Theme.of(context).colorScheme.error, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('读取失败：${_botError ?? '连接不上后端'}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall),
+              ),
+              TextButton(onPressed: _refreshBotOnly, child: const Text('重试')),
+            ],
+          ),
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _slotCard(
           title: '对话模型',
           icon: Icons.forum_rounded,
-          name: bot?.chat?.display.isEmpty ?? true
-              ? (bot?.chat?.model.isNotEmpty == true ? bot!.chat!.model : '读取失败')
-              : bot!.chat!.display,
-          subtitle: bot?.chatSubtitle ?? (bot == null ? '正在读取…' : '读取失败'),
+          name: bot.chat?.display.isNotEmpty == true ? bot.chat!.display : '未设置',
+          subtitle: bot.chatSubtitle,
           onPick: () => _openSlotSheet('chat'),
         ),
         const SizedBox(height: 10),
         _slotCard(
           title: '看图模型',
           icon: Icons.image_rounded,
-          name: (bot?.visionSlot?.model.isNotEmpty ?? false)
-              ? (bot!.visionSlot!.display)
-              : '未设置',
-          subtitle: bot?.visionSubtitle ?? '未设置 · 发图时会提示看不清',
-          dim: !(bot?.visionStandalone ?? false),
+          name: (bot.visionSlot?.model.isNotEmpty ?? false) ? bot.visionSlot!.display : '未设置',
+          subtitle: bot.visionSubtitle,
+          dim: !bot.visionStandalone,
           onPick: () => _openSlotSheet('vision'),
         ),
       ],
     );
+  }
+
+  /// 只重拉 /api/bot，用于选中后立刻刷新槽位。
+  Future<void> _refreshBotOnly() async {
+    setState(() => _botLoading = true);
+    try {
+      final bot = await widget.app.api.bot();
+      if (!mounted) return;
+      setState(() {
+        _bot = bot;
+        _botError = null;
+        _botLoading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _botError = e.message;
+        _botLoading = false;
+      });
+    }
   }
 
   Widget _slotCard({
@@ -681,8 +733,6 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   }
 
   Future<void> _openSlotSheet(String role) async {
-    final api = widget.app.api;
-    final providers = await api.providers();
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
@@ -700,8 +750,8 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                 Expanded(
                   child: TabBarView(
                     children: <Widget>[
-                      _sheetList(sheetContext, providers, 'chat'),
-                      SlotPicker(app: widget.app, role: 'vision', onPicked: () => _refreshAll(silent: true)),
+                      SlotPicker(app: widget.app, role: 'chat', currentProvider: _bot?.chat?.provider, currentModel: _bot?.chat?.model, onPicked: () async { await _refreshBotOnly(); }),
+                      SlotPicker(app: widget.app, role: 'vision', currentProvider: _bot?.visionSlot?.provider, currentModel: _bot?.visionSlot?.model, onPicked: () async { await _refreshBotOnly(); }),
                     ],
                   ),
                 ),
@@ -710,78 +760,6 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
           ),
         );
       },
-    );
-  }
-
-  Widget _sheetList(BuildContext sheetContext, List<ProviderInfo> providers, String role) {
-    final theme = Theme.of(sheetContext);
-    final scheme = theme.colorScheme;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      children: <Widget>[
-        for (final provider in providers)
-          if (provider.models.isNotEmpty) ...<Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
-              child: Text(
-                '${provider.name} · ${provider.kind}',
-                style: theme.textTheme.labelLarge?.copyWith(color: scheme.onSurfaceVariant),
-              ),
-            ),
-            for (final model in provider.models)
-              Builder(builder: (tileContext) {
-                final supported = provider.isLocal || defaultVisionFor(model);
-                final disabled = role == 'vision' && !supported;
-                final current = role == 'chat'
-                    ? (_bot?.chat?.provider == provider.id && _bot?.chat?.model == model)
-                    : (_bot?.visionSlot?.provider == provider.id && _bot?.visionSlot?.model == model);
-                return ListTile(
-                  dense: true,
-                  enabled: !disabled,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                  title: Text(model, style: theme.textTheme.bodyMedium),
-                  subtitle: disabled ? Text('不支持看图', style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)) : null,
-                  trailing: current ? Icon(Icons.check_rounded, color: scheme.primary) : null,
-                  onTap: disabled
-                      ? null
-                      : () async {
-                          Navigator.of(sheetContext).pop();
-                          try {
-                            await widget.app.api.setBotModel(role, provider.id, model);
-                            if (!mounted) return;
-                            showCapsuleToast(context, role == 'vision' ? '看图模型已换成 $model' : '对话模型已换成 $model');
-                            await _refreshAll(silent: true);
-                          } on ApiException catch (e) {
-                            if (mounted) showCapsuleToast(context, '没换成：${e.message}', isError: true);
-                          }
-                        },
-                );
-              }),
-          ],
-        if (role == 'vision') ...<Widget>[
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: () async {
-              try {
-                final (desc, ms) = await widget.app.api.visionTest();
-                if (!mounted) return;
-                showDialog<void>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('看图模型说'),
-                    content: Text(desc.isEmpty ? '它没说出什么' : '$desc\n\n耗时 $ms ms'),
-                    actions: <Widget>[TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('知道了'))],
-                  ),
-                );
-              } on ApiException catch (e) {
-                if (mounted) showCapsuleToast(context, '测试失败：${e.message}', isError: true);
-              }
-            },
-            icon: const Icon(Icons.visibility_rounded),
-            label: const Text('测试看图'),
-          ),
-        ],
-      ],
     );
   }
 

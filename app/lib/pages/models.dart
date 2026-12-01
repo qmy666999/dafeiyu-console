@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/console.dart';
 import '../app_state.dart';
 import '../switching.dart';
+import '../vision.dart';
 import '../widgets/ui.dart';
 import 'providers.dart';
 
@@ -29,6 +31,7 @@ class ModelsSection extends StatefulWidget {
 }
 
 class ModelsSectionState extends State<ModelsSection> {
+  Set<String>? _collapsed;
   List<ModelInfo> _models = const <ModelInfo>[];
   String? _current;
   String? _error;
@@ -49,6 +52,7 @@ class ModelsSectionState extends State<ModelsSection> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadCollapsed());
     _load();
   }
 
@@ -294,24 +298,84 @@ class ModelsSectionState extends State<ModelsSection> {
       );
     }
 
+    // 按能力分组：看图 / 对话 / 其他，规则与选择器共用 isVisionModel。
+    final groups = <String, List<ModelInfo>>{'看图': <ModelInfo>[], '对话': <ModelInfo>[], '其他': <ModelInfo>[]};
+    for (final m in _models) {
+      final c = isVisionModel(m.name);
+      groups[c == true ? '看图' : (c == false ? '其他' : '对话')]!.add(m);
+    }
+    final flat = <Widget>[];
+    for (final entry in groups.entries) {
+      if (entry.value.isEmpty) continue;
+      final open = _groupOpen(entry.key);
+      flat.add(InkWell(
+        onTap: () => _toggleGroup(entry.key),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+          child: Row(
+            children: <Widget>[
+              Icon(open ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
+                  size: 18, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text('${entry.key}模型 (${entry.value.length})',
+                    style: theme.textTheme.labelLarge?.copyWith(color: scheme.onSurfaceVariant)),
+              ),
+            ],
+          ),
+        ),
+      ));
+      if (!open) continue;
+      for (var i = 0; i < entry.value.length; i++) {
+        flat.add(_modelTile(theme, entry.value[i]));
+        if (i != entry.value.length - 1) {
+          flat.add(Divider(
+            height: 1,
+            indent: 72,
+            endIndent: 16,
+            color: scheme.outlineVariant.withValues(alpha: 0.5),
+          ));
+        }
+      }
+    }
     return Card.outlined(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: <Widget>[
-          for (var i = 0; i < _models.length; i++) ...<Widget>[
-            _modelTile(theme, _models[i]),
-            if (i != _models.length - 1)
-              Divider(
-                height: 1,
-                indent: 72,
-                endIndent: 16,
-                color: scheme.outlineVariant.withValues(alpha: 0.5),
-              ),
-          ],
-        ],
-      ),
+      child: Column(children: flat),
     );
+  }
+
+  bool _groupOpen(String name) {
+    final saved = _collapsed;
+    if (saved == null) return name == '看图';
+    return !saved.contains(name);
+  }
+
+  Future<void> _toggleGroup(String name) async {
+    final next = <String>{...(_collapsed ?? <String>{'对话', '其他'})};
+    if (next.contains(name)) {
+      next.remove(name);
+    } else {
+      next.add(name);
+    }
+    setState(() => _collapsed = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('models.collapsed', next.toList());
+    } catch (e) {
+      debugPrint('记住折叠状态失败：$e');
+    }
+  }
+
+  Future<void> _loadCollapsed() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList('models.collapsed');
+      if (!mounted) return;
+      setState(() => _collapsed = list == null ? null : list.toSet());
+    } catch (e) {
+      debugPrint('读折叠状态失败：$e');
+    }
   }
 
   Widget _modelTile(ThemeData theme, ModelInfo model) {

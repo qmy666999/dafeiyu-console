@@ -17,11 +17,15 @@ class SlotPicker extends StatefulWidget {
     required this.app,
     required this.role,
     required this.onPicked,
+    this.currentProvider,
+    this.currentModel,
   });
 
   final AppState app;
   final String role;
   final Future<void> Function() onPicked;
+  final String? currentProvider;
+  final String? currentModel;
 
   @override
   State<SlotPicker> createState() => _SlotPickerState();
@@ -112,6 +116,10 @@ class _SlotPickerState extends State<SlotPicker> {
         }
         g.loading = false;
         g.loadedAt = DateTime.now();
+        if (g.unsure.any((r) => r.name == widget.currentModel) &&
+            g.provider.id == widget.currentProvider) {
+          _showUnsure = true;
+        }
       });
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -130,8 +138,9 @@ class _SlotPickerState extends State<SlotPicker> {
       if (!mounted) return;
       final label = widget.role == 'vision' ? '看图模型' : '对话模型';
       showCapsuleToast(context, '$label 已换成 $model');
+      if (mounted && Navigator.of(context).canPop()) Navigator.of(context).pop();
       await widget.onPicked();
-      if (sure || !mounted) return;
+      if (!mounted) return;
     } on ApiException catch (e) {
       if (mounted) {
         showCapsuleToast(context, '没换成：${e.message}', isError: true);
@@ -202,14 +211,19 @@ class _SlotPickerState extends State<SlotPicker> {
         continue;
       }
       for (final m in g.solid) {
+        final selected = g.provider.id == widget.currentProvider && m.name == widget.currentModel;
         rows.add(ListTile(
           dense: true,
+          selected: selected,
+          selectedTileColor: scheme.primary.withValues(alpha: 0.12),
           contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-          title: Text(m.name, style: theme.textTheme.bodyMedium),
+          title: Text(m.name,
+              style: theme.textTheme.bodyMedium?.copyWith(fontWeight: selected ? FontWeight.w700 : null)),
           subtitle: Text(
             widget.role == 'vision' ? '能看图' : (m.note.isEmpty ? '—' : m.note),
             style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
+          trailing: selected ? Icon(Icons.check_circle_rounded, color: scheme.primary, size: 20) : null,
           onTap: _busy ? null : () => _pick(g.provider, m.name, sure: true),
         ));
       }
@@ -232,10 +246,14 @@ class _SlotPickerState extends State<SlotPicker> {
         ));
         if (_showUnsure) {
           for (final m in g.unsure) {
+            final sel = g.provider.id == widget.currentProvider && m.name == widget.currentModel;
             rows.add(ListTile(
               dense: true,
+              selected: sel,
+              selectedTileColor: scheme.primary.withValues(alpha: 0.12),
               contentPadding: const EdgeInsets.only(left: 24, right: 4),
               title: Text(m.name, style: theme.textTheme.bodySmall),
+              trailing: sel ? Icon(Icons.check_circle_rounded, color: scheme.primary, size: 18) : null,
               onTap: _busy
                   ? null
                   : () async {
@@ -256,6 +274,15 @@ class _SlotPickerState extends State<SlotPicker> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, 2),
+          child: Text(
+            widget.currentModel == null || widget.currentModel!.isEmpty
+                ? (widget.role == 'vision' ? '当前看图模型：未设置' : '当前对话模型：未设置')
+                : '${widget.role == 'vision' ? '当前看图模型' : '当前对话模型'}：${widget.currentModel}',
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
         ...rows,
         const SizedBox(height: 12),
         OutlinedButton.icon(

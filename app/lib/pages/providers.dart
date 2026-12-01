@@ -732,7 +732,7 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
     });
     try {
       final result = _isEdit
-          ? await widget.app.api.testProvider(widget.provider!.id)
+          ? await widget.app.api.testProvider(widget.provider?.id ?? '')
           : await _withTemporary((id) => widget.app.api.testProvider(id));
       if (!mounted) return;
       setState(() {
@@ -766,7 +766,7 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
     setState(() => _busy = true);
     try {
       final list = _isEdit
-          ? await widget.app.api.providerModels(widget.provider!.id)
+          ? await widget.app.api.providerModels(widget.provider?.id ?? '')
           : await _withTemporary((id) => widget.app.api.providerModels(id));
       if (!mounted) return;
       if (list.isEmpty) {

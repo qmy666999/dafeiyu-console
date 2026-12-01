@@ -8,6 +8,34 @@ import 'switching.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (FlutterErrorDetails details) {
+    debugPrint('FLUTTER_ERROR: ${details.exceptionAsString()}');
+    FlutterError.presentError(details);
+  };
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    FlutterError.dumpErrorToConsole(details);
+    return Material(
+      color: const Color(0xFF1C1B1F),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('这个页面出错了',
+                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 10),
+              Text(
+                '${details.exceptionAsString()}\n\n'
+                '${(details.stack?.toString().split('\n').take(8).join('\n')) ?? ''}',
+                style: const TextStyle(color: Color(0xFFFF6B6B), fontSize: 12, fontFamily: 'monospace'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  };
   final app = AppState();
   final appearance = AppearanceController();
   final switching = SwitchingState(app: app);
