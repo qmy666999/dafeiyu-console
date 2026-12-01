@@ -115,7 +115,8 @@ class UpdateManifest {
   static UpdateManifest fromJson(Map<String, dynamic> json) {
     final code = json['version_code'];
     final name = json['version_name'];
-    final apk = json['apk_url'];
+    // 自家清单写 apk_url（相对），GitHub 清单写 url（绝对），两种都认。
+    final apk = json['apk_url'] ?? json['url'];
     final digest = json['sha256'];
     if (code is! int) {
       throw UpdateException('清单里的 version_code 不是整数', detail: '$code');
@@ -124,7 +125,7 @@ class UpdateManifest {
       throw UpdateException('清单里没有 version_name');
     }
     if (apk is! String || apk.isEmpty) {
-      throw UpdateException('清单里没有 apk_url');
+      throw UpdateException('清单里没有 apk 下载地址');
     }
     if (digest is! String || digest.length != 64) {
       throw UpdateException('清单里的 sha256 不像个 SHA256', detail: '$digest');

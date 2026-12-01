@@ -1,0 +1,10 @@
+{
+  "version_code": 15,
+  "version_name": "0.11.1",
+  "display_name": "大肥鱼服务器 v0.11.1",
+  "sha256": "09B0EFFF8733CD0FF3E26F227110D67F99CB8606FFD44D5B30240B5C8EFA97B3",
+  "size": 19807050,
+  "min_version_code": 1,
+  "changelog": "解散房间改成「按住 1.5 秒」，无名房间不再卡死；支持长按多选批量解散；内置更新支持局域网 / GitHub / 服务器三通道并发探测。",
+  "url": "https://github.com/qmy666999/dafeiyu-console/releases/download/v0.11.1/dafeiyu-console-v0.11.1.apk"
+}
