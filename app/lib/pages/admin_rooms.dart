@@ -27,6 +27,8 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
   bool _loading = false;
   bool _loadingMore = false;
   bool _onlySuspicious = false;
+  bool _selecting = false;
+  final Set<String> _selected = <String>{};
   DateTime? _updatedAt;
   bool _fromCache = false;
 
@@ -158,8 +160,32 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
     return Scaffold(
       appBar: pageAppBar(
         context,
-        '群聊管理',
+        _selecting ? '已选 ${_selected.length} 个房间' : '群聊管理',
         actions: <Widget>[
+          if (_selecting) ...<Widget>[
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  final selectable = _rooms.where((r) => !r.protected).map((r) => r.roomId).toSet();
+                  if (_selected.length == selectable.length) {
+                    _selected.clear();
+                  } else {
+                    _selected
+                      ..clear()
+                      ..addAll(selectable);
+                  }
+                });
+              },
+              child: Text(_selected.length == _rooms.where((r) => !r.protected).length ? '全不选' : '全选'),
+            ),
+            TextButton(
+              onPressed: () => setState(() {
+                _selecting = false;
+                _selected.clear();
+              }),
+              child: const Text('取消'),
+            ),
+          ],
           IconButton(
             tooltip: '刷新',
             onPressed: _loading ? null : () => _load(refresh: true),
@@ -169,6 +195,23 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
           ),
         ],
       ),
+      bottomNavigationBar: !_selecting
+          ? null
+          : SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: scheme.error,
+                    foregroundColor: scheme.onError,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: _selected.isEmpty ? null : _batchDissolve,
+                  icon: const Icon(Icons.delete_sweep_rounded),
+                  label: Text('解散选中的 ${_selected.length} 个'),
+                ),
+              ),
+            ),
       body: RefreshIndicator(
         onRefresh: () => _load(silent: true, refresh: true),
         child: ListView(
@@ -234,14 +277,48 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
                     for (var i = 0; i < rows.length; i++) ...<Widget>[
                       if (i > 0) const Divider(height: 1, indent: 56),
                       ListTile(
-                        leading: Icon(
-                          rows[i].suspicious ? Icons.cleaning_services_rounded : Icons.forum_rounded,
-                          color: rows[i].suspicious ? scheme.error : scheme.primary,
-                        ),
+                        leading: _selecting && !rows[i].protected
+                            ? Icon(
+                                _selected.contains(rows[i].roomId)
+                                    ? Icons.check_circle_rounded
+                                    : Icons.radio_button_unchecked_rounded,
+                                color: _selected.contains(rows[i].roomId) ? scheme.primary : scheme.onSurfaceVariant,
+                              )
+                            : Icon(
+                                rows[i].protected
+                                    ? Icons.lock_rounded
+                                    : (rows[i].suspicious ? Icons.cleaning_services_rounded : Icons.forum_rounded),
+                                color: rows[i].protected
+                                    ? scheme.onSurfaceVariant
+                                    : (rows[i].suspicious ? scheme.error : scheme.primary),
+                              ),
                         title: Text(rows[i].title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(rows[i].meta, maxLines: 2, overflow: TextOverflow.ellipsis),
-                        trailing: const Icon(Icons.chevron_right_rounded),
+                        subtitle: Text(
+                          rows[i].protected ? '${rows[i].meta} · ${rows[i].protectedReason}' : rows[i].meta,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: rows[i].protected
+                            ? Text('🔒 保护',
+                                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant))
+                            : const Icon(Icons.chevron_right_rounded),
+                        onLongPress: rows[i].protected
+                            ? null
+                            : () => setState(() {
+                                  _selecting = true;
+                                  _selected.add(rows[i].roomId);
+                                }),
                         onTap: () async {
+                          if (_selecting) {
+                            if (rows[i].protected) {
+                              showCapsuleToast(context, '受保护房间：${rows[i].protectedReason}', isError: true);
+                              return;
+                            }
+                            setState(() {
+                              if (!_selected.remove(rows[i].roomId)) _selected.add(rows[i].roomId);
+                            });
+                            return;
+                          }
                           await Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
                               builder: (_) => AdminRoomPage(api: widget.app.api, roomId: rows[i].roomId),
@@ -275,6 +352,78 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
       ),
     );
   }
+  Future<void> _batchDissolve() async {
+    final targets = _rooms.where((r) => _selected.contains(r.roomId) && !r.protected).toList();
+    if (targets.isEmpty) return;
+    final totalMembers = targets.fold<int>(0, (sum, r) => sum + r.members);
+    final preview = targets.length <= 3
+        ? targets.map((r) => '${r.title} (${r.members})').join(' · ')
+        : '${targets.take(3).map((r) => '${r.title} (${r.members})').join(' · ')} 等 ${targets.length} 个';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('解散 ${targets.length} 个房间？'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('会踢出共 $totalMembers 人：'),
+            const SizedBox(height: 6),
+            Text(preview),
+            const SizedBox(height: 12),
+            const Text('解散后不可再加入，聊天数据保留。'),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+          _HoldButton(label: '按住 1.5 秒解散', onDone: () => Navigator.of(ctx).pop(true)),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    showBlocking(context, '正在解散 ${targets.length} 个房间…');
+    List<Map<String, dynamic>> results;
+    try {
+      results = await widget.app.api.adminBatchDissolve(targets.map((r) => r.roomId).toList());
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+    if (!mounted) return;
+
+    final failed = results.where((r) => r['status'] == 'failed').toList();
+    final okCount = results.where((r) => r['status'] == 'ok').length;
+    final skipped = results.where((r) => r['status'] == 'skipped').length;
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+    });
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('完成：$okCount 个成功${failed.isEmpty ? '' : '，${failed.length} 个失败'}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (skipped > 0) Text('跳过 $skipped 个（受保护）'),
+            for (final f in failed)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('${f['roomId']} — ${f['error'] ?? '失败'}',
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+              ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('完成')),
+        ],
+      ),
+    );
+    await _load(refresh: true);
+  }
+
 }
 
 String _clock(DateTime at) {
@@ -381,48 +530,60 @@ class _AdminRoomPageState extends State<AdminRoomPage> {
     await _run('清空历史', () => widget.api.adminPurgeRoom(widget.roomId));
   }
 
-  Future<void> _delete() async {
-    final expect = _room?.rawName.isNotEmpty == true ? _room!.rawName : _room!.name;
-    final controller = TextEditingController();
-    final typed = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('解散这个房间？'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('消息 ${_room?.messages ?? '未知'} 条 · 媒体 ${_room?.mediaCount ?? '未知'} 个 · 预计释放 ${_room?.freeEstimate ?? '无法估算'}'),
-            const SizedBox(height: 8),
-            const Text('解散会踢掉所有人并把房间删掉，不可恢复。要解散就原样输入房间名：'),
-            const SizedBox(height: 8),
-            SelectableText(expect, style: const TextStyle(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: '输入房间名'),
-            ),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
-            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text('解散'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (typed == null) return;
-    if (typed != expect) {
-      if (!mounted) return;
-      showCapsuleToast(context, '房间名对不上，没有解散，没有删', isError: true);
+  Future<void> _dissolve() async {
+    final room = _room;
+    if (room == null) return;
+    if (room.protected) {
+      showCapsuleToast(context, '受保护房间：${room.protectedReason}', isError: true);
       return;
     }
-    await _run('解散房间', () => widget.api.adminDeleteRoom(widget.roomId, typed), close: true);
+
+    final names = room.memberList.map((m) => m.displayName).toList();
+    final preview = names.isEmpty
+        ? '没有其他成员'
+        : (names.length <= 3 ? names.join('、') : '${names.take(3).join('、')} 等 ${names.length} 人');
+
+    final timeBits = <String>[
+      if (room.createdAt != null) '建立于 ${room.createdAt}',
+      if (room.lastMessageAt != null) '最近活跃 ${room.lastMessageAt}',
+    ];
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return AlertDialog(
+          title: Text('解散「${room.title}」？'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('${room.members} 名成员会被踢出：', style: Theme.of(ctx).textTheme.bodyMedium),
+              const SizedBox(height: 6),
+              Text(preview, style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(color: scheme.onSurface)),
+              if (timeBits.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 10),
+                Text(timeBits.join(' · '), style: Theme.of(ctx).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+              ],
+              const SizedBox(height: 12),
+              Text(
+                '解散后这个房间不可再加入，但聊天数据会保留。',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            _HoldButton(
+              label: '按住 1.5 秒解散',
+              onDone: () => Navigator.of(ctx).pop(true),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    await _run('解散房间', () => widget.api.adminDissolveRoom(widget.roomId), close: true);
   }
 
   Future<void> _kick(RoomMember member) async {
@@ -530,7 +691,7 @@ class _AdminRoomPageState extends State<AdminRoomPage> {
                     leading: Icon(Icons.delete_forever_rounded, color: scheme.error),
                     title: Text('解散房间', style: TextStyle(color: scheme.error)),
                     subtitle: Text('不可恢复 · 预计释放 ${room.freeEstimate}'),
-                    onTap: _busy ? null : _delete,
+                    onTap: _busy ? null : _dissolve,
                   ),
                 ],
               ),
@@ -568,6 +729,75 @@ class _KV extends StatelessWidget {
                 : Text(value, style: theme.textTheme.bodyMedium),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _HoldButton extends StatefulWidget {
+  const _HoldButton({required this.label, required this.onDone});
+
+  final String label;
+  final VoidCallback onDone;
+
+  @override
+  State<_HoldButton> createState() => _HoldButtonState();
+}
+
+class _HoldButtonState extends State<_HoldButton> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        widget.onDone();
+      }
+    });
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  void _start() {
+    _c.forward(from: 0);
+  }
+
+  void _cancel() {
+    if (_c.value < 0.999 && _c.isAnimating) {
+      _c.stop();
+      _c.value = 0;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTapDown: (_) => _start(),
+      onTapUp: (_) => _cancel(),
+      onTapCancel: _cancel,
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) {
+          return Container(
+            width: 150,
+            height: 40,
+            decoration: BoxDecoration(
+              color: Color.lerp(scheme.errorContainer, scheme.error, _c.value),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              widget.label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color.lerp(scheme.onErrorContainer, scheme.onError, _c.value),
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+          );
+        },
       ),
     );
   }

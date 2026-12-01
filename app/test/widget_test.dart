@@ -22,15 +22,15 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '大肥鱼控制台',
       packageName: 'chat.dafeiyu.console',
-      version: '0.11.0',
-      buildNumber: '14',
+      version: '0.11.1',
+      buildNumber: '15',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final app = AppState();
     await app.load();
-    expect(app.appVersion, '0.11.0 (14)');
-    expect(app.appVersionLabel, '0.11.0 (14)');
+    expect(app.appVersion, '0.11.1 (15)');
+    expect(app.appVersionLabel, '0.11.1 (15)');
   });
 
   test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {

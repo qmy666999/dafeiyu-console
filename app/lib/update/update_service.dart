@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/console.dart';
 import 'update_errors.dart';
@@ -11,6 +12,56 @@ export 'update_errors.dart';
 /// 更新清单和 APK 都在这个站上（FluffyChatX 的清单也在这儿，控制台单独一个 console.json）。
 const String updateHost = 'https://qmypc.tail7337aa.ts.net';
 const String updateManifestUrl = '$updateHost/updates/console.json';
+
+// 三个更新源：局域网最快，GitHub 兜外网，自家公网最后兜底。
+const String lanUpdateHost = 'http://192.168.31.154:8011';
+const String githubOwner = 'qmy666999';
+const String githubRepo = 'dafeiyu-console';
+const String githubUpdateBase =
+    'https://github.com/$githubOwner/$githubRepo/releases/latest/download';
+const String githubApkBase = 'https://github.com/$githubOwner/$githubRepo/releases/download';
+
+/// 一个更新源。
+class UpdateSource {
+  const UpdateSource({required this.id, required this.label, required this.manifestUrl});
+
+  final String id;
+  final String label;
+  final String manifestUrl;
+
+  static const UpdateSource lan = UpdateSource(
+    id: 'lan',
+    label: '局域网',
+    manifestUrl: '$lanUpdateHost/updates/console.json',
+  );
+  static const UpdateSource github = UpdateSource(
+    id: 'github',
+    label: 'GitHub',
+    manifestUrl: '$githubUpdateBase/console.json',
+  );
+  static const UpdateSource server = UpdateSource(
+    id: 'server',
+    label: '服务器',
+    manifestUrl: '$updateHost/updates/console.json',
+  );
+
+  static const List<UpdateSource> all = <UpdateSource>[lan, github, server];
+
+  static List<UpdateSource> forPreference(String pref) => switch (pref) {
+        'lan' => const <UpdateSource>[lan],
+        'github' => const <UpdateSource>[github],
+        'server' => const <UpdateSource>[server],
+        _ => all,
+      };
+}
+
+/// 从哪个源查到的。
+class UpdateCheck {
+  const UpdateCheck({required this.manifest, required this.source});
+
+  final UpdateManifest manifest;
+  final UpdateSource source;
+}
 
 /// 安装包在手机上显示成中文名，服务器上仍然是 ASCII 名。
 const String updateAppCnName = '大肥鱼服务器';
@@ -26,6 +77,7 @@ class UpdateManifest {
     required this.size,
     this.minVersionCode = 0,
     required this.changelog,
+    this.url,
   });
 
   final int versionCode;
@@ -36,9 +88,16 @@ class UpdateManifest {
   final int size;
   final int minVersionCode;
   final String changelog;
+  final String? url;
 
-  /// 相对地址补成完整 URL（清单里写的是 /updates/xxx.apk）。
-  Uri get apkUri => Uri.parse(updateHost).resolve(apkUrl);
+  /// GitHub 的清单写绝对 url；自家清单写 /updates/xxx.apk，要补成完整地址。
+  Uri apkUriFor(UpdateSource source) {
+    final direct = url;
+    if (direct != null && direct.startsWith('http')) return Uri.parse(direct);
+    return Uri.parse(source.manifestUrl).resolve(apkUrl);
+  }
+
+  Uri get apkUri => apkUriFor(UpdateSource.server);
 
   String get sizeLabel {
     if (size <= 0) return '大小未知';
@@ -84,6 +143,7 @@ class UpdateManifest {
       size: size is int ? size : 0,
       minVersionCode: minCode is int ? minCode : 0,
       changelog: (json['changelog'] as String?) ?? '',
+      url: json['url'] as String?,
     );
   }
 }
@@ -126,20 +186,66 @@ class UpdateService {
     }
   }
 
-  /// 打开 APK 的字节流；下载进度由调用方边读边报。
-  Future<http.StreamedResponse> openApkStream(UpdateManifest manifest) async {
-    final uri = manifest.apkUri;
+  /// 并发探测三个源：每个 3 秒超时，谁先返回合法清单用谁。
+  Future<UpdateCheck> checkFromSources(List<UpdateSource> sources, {Duration perSource = const Duration(seconds: 3)}) async {
+    if (sources.isEmpty) {
+      throw UpdateException('没有可用的更新源（设置里关掉了自动检查？）');
+    }
+    final pending = <Future<UpdateCheck>>[];
+    for (final source in sources) {
+      pending.add(_checkOne(source, perSource));
+    }
+    final done = <String>[];
     try {
-      final response = await _client.send(http.Request('GET', uri));
+      final result = await Future.any(pending).timeout(perSource + const Duration(milliseconds: 600));
+      return result;
+    } on TimeoutException {
+      throw UpdateException('三个源都连不上（每个都等了 ${perSource.inSeconds} 秒）', detail: done.join('；'));
+    } catch (e) {
+      // 全部失败：把最后一个错误抛出去，文案里带「都连不上」
+      throw UpdateException('三个源都连不上：$e');
+    }
+  }
+
+  Future<UpdateCheck> _checkOne(UpdateSource source, Duration timeout) async {
+    final uri = Uri.parse(source.manifestUrl);
+    try {
+      final response = await _client.get(uri, headers: const <String, String>{'Cache-Control': 'no-cache'}).timeout(timeout);
+      final text = utf8.decode(response.bodyBytes, allowMalformed: true);
       if (response.statusCode != 200) {
-        throw UpdateException('下载失败：服务器返回 HTTP ${response.statusCode}', detail: uri.toString());
+        throw UpdateException('${source.label}：HTTP ${response.statusCode}', detail: snippetOf(text));
       }
-      return response;
+      final decoded = json.decode(text);
+      if (decoded is! Map<String, dynamic>) {
+        throw UpdateException('${source.label}：返回的不是清单（可能是网页）', detail: snippetOf(text));
+      }
+      return UpdateCheck(manifest: UpdateManifest.fromJson(decoded), source: source);
     } on UpdateException {
       rethrow;
     } catch (e) {
-      throw UpdateException(describeNetworkError(e, uri));
+      throw UpdateException('${source.label}：${describeNetworkError(e, uri)}');
     }
+  }
+
+  /// 打开 APK 的字节流；下载进度由调用方边读边报。
+  Future<http.StreamedResponse> openApkStream(UpdateManifest manifest, {List<UpdateSource>? sources}) async {
+    final candidates = sources == null || sources.isEmpty ? <UpdateSource>[UpdateSource.server] : sources;
+    Object? lastError;
+    for (final source in candidates) {
+      final uri = manifest.apkUriFor(source);
+      try {
+        final response = await _client.send(http.Request('GET', uri)).timeout(const Duration(seconds: 20));
+        if (response.statusCode ~/ 100 != 2) {
+          lastError = UpdateException('${source.label} 下载失败：HTTP ${response.statusCode}');
+          continue;
+        }
+        return response;
+      } catch (e) {
+        lastError = e;
+        continue;
+      }
+    }
+    throw UpdateException('三个源都下载不了：${lastError ?? '未知错误'}');
   }
 
   void dispose() => _client.close();
@@ -149,4 +255,40 @@ String snippetOf(String text) {
   final flat = text.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (flat.length <= 120) return flat;
   return '${flat.substring(0, 120)}…';
+}
+
+/// 更新源偏好：auto / lan / github / server / off。
+class UpdatePrefs {
+  static const String key = 'update.source';
+
+  static const List<(String, String)> options = <(String, String)>[
+    ('auto', '自动（推荐）'),
+    ('lan', '只用局域网'),
+    ('github', '只用 GitHub'),
+    ('server', '只用服务器'),
+    ('off', '关闭自动检查'),
+  ];
+
+  static Future<String> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(key) ?? 'auto';
+    } catch (_) {
+      return 'auto';
+    }
+  }
+
+  static Future<void> save(String value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, value);
+    } catch (_) {}
+  }
+
+  static String labelOf(String value) {
+    for (final option in options) {
+      if (option.$1 == value) return option.$2;
+    }
+    return '自动（推荐）';
+  }
 }

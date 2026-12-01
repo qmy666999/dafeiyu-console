@@ -491,6 +491,23 @@ class ApiClient {
     );
     return AdminRoomsData.fromJson(_dataMap(body));
   }
+  /// 解散房间：踢人 + 设为不可加入，不 purge（数据还在）。
+  Future<Map<String, dynamic>> adminDissolveRoom(String roomId) async {
+    final body = await _post('/api/admin/rooms/${_enc(roomId)}/dissolve', const <String, dynamic>{}, actionTimeout);
+    return _dataMap(body);
+  }
+
+  /// 批量解散：串行，最多 50 个。
+  Future<List<Map<String, dynamic>>> adminBatchDissolve(List<String> roomIds) async {
+    final body = await _post('/api/admin/rooms/batch-dissolve', <String, dynamic>{'roomIds': roomIds}, actionTimeout);
+    final data = _dataMap(body);
+    final list = data['results'];
+    if (list is List) {
+      return list.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
   Future<AdminRoomDetail> adminRoomDetail(String roomId) async {
     final body = await _get('/api/admin/rooms/${_enc(roomId)}', readTimeout);
     return AdminRoomDetail.fromJson(_dataMap(body));

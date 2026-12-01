@@ -839,6 +839,8 @@ class AdminRoom {
     required this.creator,
     required this.flags,
     required this.suspicious,
+    this.protected = false,
+    this.protectedReason = '',
   });
 
   final String roomId;
@@ -850,6 +852,8 @@ class AdminRoom {
   final String? creator;
   final List<String> flags;
   final bool suspicious;
+  final bool protected;
+  final String protectedReason;
 
   String get meta {
     final bits = <String>['$members 人'];
@@ -868,6 +872,8 @@ class AdminRoom {
         'creator': creator,
         'flags': flags,
         'suspicious': suspicious,
+        'protected': protected,
+        'protected_reason': protectedReason,
       };
 
   factory AdminRoom.fromJson(Map<String, dynamic> d) => AdminRoom(
@@ -880,6 +886,8 @@ class AdminRoom {
         creator: d['creator'] as String?,
         flags: _strings(d['flags']),
         suspicious: d['suspicious'] == true,
+        protected: d['protected'] == true,
+        protectedReason: '${d['protected_reason'] ?? ''}',
       );
 
   /// `!abcdef:server` 里取 `!abcdef`，列表和兜底名字都用它。

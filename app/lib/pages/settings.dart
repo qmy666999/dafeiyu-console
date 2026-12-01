@@ -5,6 +5,7 @@ import '../app_state.dart';
 import '../appearance.dart';
 import '../widgets/ui.dart';
 import 'appearance.dart';
+import '../update/update_service.dart';
 import 'update.dart';
 
 /// 设置主页：只放连接、外观、关于这类配置，业务操作都在状态页。
@@ -97,6 +98,8 @@ class SettingsPage extends StatelessWidget {
                         ),
                       ),
                     ),
+                    Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+                    _UpdateSourceTile(),
                     Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.5)),
                     ListTile(
                       leading: const Icon(Icons.info_outline_rounded),
@@ -569,6 +572,62 @@ class _AboutPage extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _UpdateSourceTile extends StatefulWidget {
+  @override
+  State<_UpdateSourceTile> createState() => _UpdateSourceTileState();
+}
+
+class _UpdateSourceTileState extends State<_UpdateSourceTile> {
+  String _value = 'auto';
+
+  @override
+  void initState() {
+    super.initState();
+    UpdatePrefs.load().then((v) {
+      if (mounted) setState(() => _value = v);
+    });
+  }
+
+  Future<void> _pick() async {
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('更新源'),
+        children: <Widget>[
+          for (final option in UpdatePrefs.options)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(ctx).pop(option.$1),
+              child: Row(
+                children: <Widget>[
+                  Icon(option.$1 == _value ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+                      size: 20, color: Theme.of(ctx).colorScheme.primary),
+                  const SizedBox(width: 10),
+                  Text(option.$2),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (chosen == null) return;
+    await UpdatePrefs.save(chosen);
+    if (!mounted) return;
+    setState(() => _value = chosen);
+    showCapsuleToast(context, '更新源改成「${UpdatePrefs.labelOf(chosen)}」');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.cloud_download_outlined),
+      title: const Text('更新源'),
+      subtitle: Text(UpdatePrefs.labelOf(_value)),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: _pick,
     );
   }
 }

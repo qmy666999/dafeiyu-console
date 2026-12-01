@@ -28,6 +28,7 @@ class _UpdatePageState extends State<UpdatePage> {
 
   _Phase _phase = _Phase.checking;
   UpdateManifest? _manifest;
+  UpdateSource? _source;
   String _error = '';
   bool _prompted = false;
 
@@ -61,7 +62,18 @@ class _UpdatePageState extends State<UpdatePage> {
       _error = '';
     });
     try {
-      final manifest = await _service.fetchManifest();
+      final pref = await UpdatePrefs.load();
+      if (pref == 'off') {
+        if (!mounted) return;
+        setState(() {
+          _phase = _Phase.latest;
+          _error = '';
+        });
+        return;
+      }
+      final check = await _service.checkFromSources(UpdateSource.forPreference(pref));
+      final manifest = check.manifest;
+      _source = check.source;
       if (!mounted) return;
       if (!isNewerThan(manifest, _currentCode)) {
         setState(() => _phase = _Phase.latest);
@@ -139,7 +151,8 @@ class _UpdatePageState extends State<UpdatePage> {
 
     ApkDownload? download;
     try {
-      final response = await _service.openApkStream(manifest);
+      final pref = await UpdatePrefs.load();
+      final response = await _service.openApkStream(manifest, sources: UpdateSource.forPreference(pref));
       final total = response.contentLength ?? manifest.size;
       final dl = await ApkDownload.create(manifest.localFileName);
       download = dl;
@@ -344,6 +357,10 @@ class _UpdatePageState extends State<UpdatePage> {
                       Text(manifest.sizeLabel, style: TextStyle(color: scheme.onSurfaceVariant)),
                     ],
                   ),
+                  if (_source != null) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text('更新来源：${_source!.label}', style: TextStyle(color: scheme.onSurfaceVariant)),
+                  ],
                   const SizedBox(height: 10),
                   ...manifest.changelogLines.map(
                     (line) => Padding(
