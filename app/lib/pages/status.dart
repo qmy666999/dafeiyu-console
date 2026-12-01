@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 
+import '../admin_cache.dart';
 import '../api/console.dart';
 import '../app_state.dart';
 import '../switching.dart';
@@ -12,6 +13,8 @@ import 'admin_rooms.dart';
 import 'admin_users.dart';
 import 'models.dart';
 import 'persona.dart';
+import 'search.dart';
+import 'tasks.dart';
 
 /// 首页（状态）：服务状态 + 当前模型 + 模型管理 + 机器信息 + 快捷操作，全在一块。
 ///
@@ -63,7 +66,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   int? _suspiciousUsers;
   int? _roomCount;
   int? _suspiciousRooms;
-  String? _adminError;
+  DateTime? _adminUpdatedAt;
 
   final GlobalKey _modelsAnchor = GlobalKey();
   final GlobalKey<ModelsSectionState> _modelsState = GlobalKey<ModelsSectionState>();
@@ -290,45 +293,38 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
     }
   }
 
-  /// 「管理」区块的计数：账号 / 群聊各多少个、多少疑似废弃。
-  Future<void> _refreshAdmin() async {
-    try {
-      final api = widget.app.api;
-      final users = await api.adminUsers();
-      final rooms = await api.adminRooms();
-      if (!mounted) return;
-      setState(() {
-        _userCount = users.length;
-        _suspiciousUsers = users.where((u) => u.suspicious).length;
-        _roomCount = rooms.length;
-        _suspiciousRooms = rooms.where((r) => r.suspicious).length;
-        _adminError = null;
-      });
-    } on ApiException catch (e) {
-      debugPrint('读管理计数失败：${e.message}');
-      if (!mounted) return;
-      setState(() => _adminError = e.message);
-    } catch (e) {
-      debugPrint('读管理计数失败（未知异常）：$e');
-      if (!mounted) return;
-      setState(() => _adminError = '$e');
-    }
+  /// 「管理」区块的计数只从本地缓存读，**不发任何网络请求**。
+  ///
+  /// 进状态页就去拉账号和房间，是之前「一进来就转圈」的主因：
+  /// 两个接口都要逐个问 Synapse，跟首屏其他请求抢线程。
+  /// 现在改成：点进去才拉，状态页只回放上次的条数。
+  Future<void> _loadAdminCounts() async {
+    final users = await AdminCache.loadUsers();
+    final rooms = await AdminCache.loadRooms();
+    if (!mounted) return;
+    setState(() {
+      _userCount = users?.total;
+      _suspiciousUsers = users?.suspicious;
+      _roomCount = rooms?.total;
+      _suspiciousRooms = rooms?.suspicious;
+      _adminUpdatedAt = users?.at;
+    });
   }
 
   Future<void> _openAdminUsers() async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => AdminUsersPage(api: widget.app.api)),
+      MaterialPageRoute<void>(builder: (_) => AdminUsersPage(app: widget.app)),
     );
     if (!mounted) return;
-    await _refreshAdmin();
+    await _loadAdminCounts();
   }
 
   Future<void> _openAdminRooms() async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => AdminRoomsPage(api: widget.app.api)),
+      MaterialPageRoute<void>(builder: (_) => AdminRoomsPage(app: widget.app)),
     );
     if (!mounted) return;
-    await _refreshAdmin();
+    await _loadAdminCounts();
   }
 
   /// 下拉 / 右上 ⟳：全部区块一起刷。
@@ -386,7 +382,7 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
       // 对话规则和管理计数放后面单独拉：管理接口要逐个问 Synapse（5–8 秒），
       // 跟首屏挤在一起会把其他请求挤到超时，状态页就整片「读不到」。
       unawaited(_refreshAccess());
-      unawaited(_refreshAdmin());
+      unawaited(_loadAdminCounts());
     } finally {
       _busy = false;
       if (_refreshAgain) {
@@ -541,42 +537,55 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
   Widget _adminCard() {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    String userSub;
-    if (_adminError != null) {
-      userSub = '读不到 · 点进去重试';
-    } else if (_userCount == null) {
-      userSub = '正在读…';
-    } else {
-      userSub = '$_userCount 个用户 · $_suspiciousUsers 个疑似废弃';
-    }
-    String roomSub;
-    if (_adminError != null) {
-      roomSub = '读不到 · 点进去重试';
-    } else if (_roomCount == null) {
-      roomSub = '正在读…';
-    } else {
-      roomSub = '$_roomCount 个房间 · $_suspiciousRooms 个疑似废弃';
-    }
-    final bad = _adminError != null;
+    final at = _adminUpdatedAt;
+    final stamp = at == null
+        ? ''
+        : ' · 上次 ${at.month}/${at.day} ${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+    final userSub = _userCount == null
+        ? '点击查看$stamp'
+        : '$_userCount 个用户 · $_suspiciousUsers 个疑似废弃$stamp';
+    final roomSub = _roomCount == null
+        ? '点击查看$stamp'
+        : '$_roomCount 个房间 · $_suspiciousRooms 个疑似废弃$stamp';
+
     return Card.outlined(
       margin: EdgeInsets.zero,
       child: Column(
         children: <Widget>[
           ListTile(
-            leading: Icon(Icons.people_alt_rounded,
-                color: bad ? scheme.error : scheme.primary),
+            leading: Icon(Icons.people_alt_rounded, color: scheme.primary),
             title: const Text('账号管理'),
-            subtitle: Text(userSub, style: TextStyle(color: bad ? scheme.error : null)),
+            subtitle: Text(userSub),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: _openAdminUsers,
           ),
           const Divider(height: 1, indent: 56),
           ListTile(
-            leading: Icon(Icons.forum_rounded, color: bad ? scheme.error : scheme.primary),
+            leading: Icon(Icons.forum_rounded, color: scheme.primary),
             title: const Text('群聊管理'),
-            subtitle: Text(roomSub, style: TextStyle(color: bad ? scheme.error : null)),
+            subtitle: Text(roomSub),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: _openAdminRooms,
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
+            leading: Icon(Icons.search_rounded, color: scheme.primary),
+            title: const Text('消息搜索'),
+            subtitle: const Text('翻聊天记录，按关键字查'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => SearchPage(app: widget.app)),
+            ),
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
+            leading: Icon(Icons.alarm_rounded, color: scheme.primary),
+            title: const Text('定时任务'),
+            subtitle: const Text('按点或按间隔让它说话'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => TasksPage(app: widget.app)),
+            ),
           ),
         ],
       ),

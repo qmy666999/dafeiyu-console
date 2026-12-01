@@ -22,6 +22,8 @@ class ApiClient {
   /// 探活只判断「地址通不通」，别让人站在 4G 上等默认的 20 秒连接超时。
   static const Duration probeTimeout = Duration(seconds: 3);
   static const Duration actionTimeout = Duration(seconds: 120);
+  /// 管理列表：后端单页最多等 5 秒，这里留余量；超时就直接报「服务器没响应」。
+  static const Duration adminTimeout = Duration(seconds: 8);
 
   final String _baseUrl;
   final String _token;
@@ -172,6 +174,8 @@ class ApiClient {
     String? activeModel,
     bool? vision,
     String? visionModel,
+    int? ctxOverride,
+    String? balanceAdapter,
   }) async {
     final payload = <String, dynamic>{
       'name': ?name,
@@ -181,9 +185,19 @@ class ApiClient {
       'activeModel': ?activeModel,
       'vision': ?vision,
       'visionModel': ?visionModel,
+      'ctxOverride': ?ctxOverride,
+      'balanceAdapter': ?balanceAdapter,
     };
     final body = await _patch('/api/providers/${Uri.encodeComponent(id)}', payload, readTimeout);
     return ProviderInfo.fromJson(_dataMap(body));
+  }
+
+  /// 上下文长度 + 余额：两条路各自独立，谁挂了都能显示另一个。
+  Future<ProviderMeta> providerMeta(String id, {bool refresh = false}) async {
+    final path = '/api/providers/${Uri.encodeComponent(id)}/meta${refresh ? '?refresh=1' : ''}';
+    final body = await _get(path, readTimeout);
+    // _get 返回的是整个 {"ok":true,"data":{...}}，这里要拆开。
+    return ProviderMeta.fromJson(_dataMap(body));
   }
 
   Future<void> deleteProvider(String id) async {
@@ -406,16 +420,14 @@ class ApiClient {
 
   // ---------- 管理：账号 / 群聊 ----------
 
-  Future<List<AdminUser>> adminUsers({bool refresh = false}) async {
-    // 管理接口要逐个问 Synapse，首次 5–8 秒，用长超时
-    final body = await _get('/api/admin/users?refresh=${refresh ? 1 : 0}', actionTimeout);
-    final data = _dataMap(body);
-    return <AdminUser>[
-      for (final row in (data['users'] as List<dynamic>? ?? const <dynamic>[]))
-        AdminUser.fromJson(row as Map<String, dynamic>),
-    ];
+  /// 一页账号（默认 50 条）。列表只拿轻量字段，详情点进去再查。
+  Future<AdminUsersData> adminUsers({int limit = 50, int from = 0, bool refresh = false}) async {
+    final body = await _get(
+      '/api/admin/users?limit=$limit&from=$from&refresh=${refresh ? 1 : 0}',
+      adminTimeout,
+    );
+    return AdminUsersData.fromJson(_dataMap(body));
   }
-
   Future<AdminUserDetail> adminUserDetail(String userId) async {
     final body = await _get('/api/admin/users/${_enc(userId)}', readTimeout);
     return AdminUserDetail.fromJson(_dataMap(body));
@@ -448,15 +460,14 @@ class ApiClient {
     await _delete('/api/admin/users/${_enc(userId)}?confirm=${_enc(userId)}', actionTimeout);
   }
 
-  Future<List<AdminRoom>> adminRooms({bool refresh = false}) async {
-    final body = await _get('/api/admin/rooms?refresh=${refresh ? 1 : 0}', actionTimeout);
-    final data = _dataMap(body);
-    return <AdminRoom>[
-      for (final row in (data['rooms'] as List<dynamic>? ?? const <dynamic>[]))
-        AdminRoom.fromJson(row as Map<String, dynamic>),
-    ];
+  /// 一页群聊（默认 50 条）。
+  Future<AdminRoomsData> adminRooms({int limit = 50, int from = 0, bool refresh = false}) async {
+    final body = await _get(
+      '/api/admin/rooms?limit=$limit&from=$from&refresh=${refresh ? 1 : 0}',
+      adminTimeout,
+    );
+    return AdminRoomsData.fromJson(_dataMap(body));
   }
-
   Future<AdminRoomDetail> adminRoomDetail(String roomId) async {
     final body = await _get('/api/admin/rooms/${_enc(roomId)}', readTimeout);
     return AdminRoomDetail.fromJson(_dataMap(body));
@@ -504,6 +515,55 @@ class ApiClient {
     }
   }
 
+  // ---------------------------------------------------------------- 搜索 & 定时任务
+
+  Future<SearchResult> search(String keyword, {String? room, int offset = 0, int limit = 30}) async {
+    final params = <String, String>{
+      'q': keyword,
+      'limit': '$limit',
+      'offset': '$offset',
+      if (room != null && room.isNotEmpty) 'room': room,
+    };
+    final query = params.entries.map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}').join('&');
+    final body = await _get('/api/search?$query', readTimeout);
+    return SearchResult.fromJson(_dataMap(body));
+  }
+
+  Future<List<TaskInfo>> tasks() async {
+    final body = await _get('/api/tasks', readTimeout);
+    final data = _dataMap(body);
+    return (data['tasks'] as List<dynamic>? ?? <dynamic>[])
+        .whereType<Map<String, dynamic>>()
+        .map(TaskInfo.fromJson)
+        .toList();
+  }
+
+  Future<TaskInfo> createTask({required String name, required String roomId, required String roomName, required String text, required Map<String, dynamic> schedule}) async {
+    final body = await _post('/api/tasks', <String, dynamic>{
+      'name': name,
+      'room_id': roomId,
+      'room_name': roomName,
+      'text': text,
+      'schedule': schedule,
+    }, readTimeout);
+    return TaskInfo.fromJson(_dataMap(body));
+  }
+
+  Future<TaskInfo> updateTask(String id, Map<String, dynamic> patch) async {
+    final body = await _patch('/api/tasks/${Uri.encodeComponent(id)}', patch, readTimeout);
+    return TaskInfo.fromJson(_dataMap(body));
+  }
+
+  Future<void> deleteTask(String id) async {
+    await _delete('/api/tasks/${Uri.encodeComponent(id)}', readTimeout);
+  }
+
+  Future<String> runTask(String id) async {
+    final body = await _post('/api/tasks/${Uri.encodeComponent(id)}/run', <String, dynamic>{}, actionTimeout);
+    final data = _dataMap(body);
+    if (data['ok'] == false) throw ApiException((data['message'] as String?) ?? '没跑成');
+    return (data['message'] as String?) ?? '已发送';
+  }
   Future<Map<String, dynamic>> _get(String path, Duration timeout) async {
     final uri = _uri(path);
     try {

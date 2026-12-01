@@ -1,48 +1,102 @@
 import 'package:flutter/material.dart';
 
+import '../admin_cache.dart';
 import '../api/console.dart';
+import '../app_state.dart';
 import '../widgets/ui.dart';
 
-/// 群聊管理：一页列表 + 点进去看单个房间。
+/// 群聊管理：一页一页拉，进页面先用上次的数据顶着。
 class AdminRoomsPage extends StatefulWidget {
-  const AdminRoomsPage({super.key, required this.api});
+  const AdminRoomsPage({super.key, required this.app});
 
-  final ApiClient api;
+  final AppState app;
 
   @override
   State<AdminRoomsPage> createState() => _AdminRoomsPageState();
 }
 
 class _AdminRoomsPageState extends State<AdminRoomsPage> {
+  static const int _pageSize = 50;
+
+  final ScrollController _scroll = ScrollController();
   List<AdminRoom> _rooms = const <AdminRoom>[];
+  int _total = 0;
+  int? _nextFrom;
+  bool _partial = false;
   String? _error;
-  bool _loading = true;
+  bool _loading = false;
+  bool _loadingMore = false;
   bool _onlySuspicious = false;
+  DateTime? _updatedAt;
+  bool _fromCache = false;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _scroll.addListener(_onScroll);
+    _boot();
   }
 
-  Future<void> _load({bool silent = false}) async {
-    if (!silent) setState(() => _loading = true);
-    try {
-      final rows = await widget.api.adminRooms(refresh: true);
-      // 有名字的排前面，再按人数、消息数：一眼看到活跃的群。
-      rows.sort((a, b) {
-        final rank = a.sortRank.compareTo(b.sortRank);
-        if (rank != 0) return rank;
-        final byMembers = b.members.compareTo(a.members);
-        if (byMembers != 0) return byMembers;
-        return (b.messages ?? 0).compareTo(a.messages ?? 0);
+  @override
+  void dispose() {
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (position.pixels >= position.maxScrollExtent - 240) _loadMore();
+  }
+
+  Future<void> _boot() async {
+    final cached = await AdminCache.loadRooms();
+    if (!mounted) return;
+    if (cached != null && cached.rows.isNotEmpty) {
+      setState(() {
+        _rooms = _sort(cached.rows);
+        _total = cached.total;
+        _updatedAt = cached.at;
+        _fromCache = true;
       });
+    }
+    await _load(silent: cached != null && cached.rows.isNotEmpty);
+  }
+
+  /// 有名字的排前面，再按人数、消息数：一眼看到活跃的群。
+  static List<AdminRoom> _sort(List<AdminRoom> rows) {
+    final copy = <AdminRoom>[...rows];
+    copy.sort((a, b) {
+      final rank = a.sortRank.compareTo(b.sortRank);
+      if (rank != 0) return rank;
+      final byMembers = b.members.compareTo(a.members);
+      if (byMembers != 0) return byMembers;
+      return (b.messages ?? 0).compareTo(a.messages ?? 0);
+    });
+    return copy;
+  }
+
+  Future<void> _load({bool silent = false, bool refresh = false}) async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      if (!silent) _error = null;
+    });
+    try {
+      final page = await widget.app.api.adminRooms(limit: _pageSize, from: 0, refresh: refresh);
       if (!mounted) return;
       setState(() {
-        _rooms = rows;
+        _rooms = _sort(page.rooms);
+        _total = page.total;
+        _nextFrom = page.nextFrom;
+        _partial = page.partial;
         _error = null;
+        _updatedAt = DateTime.now();
+        _fromCache = false;
         _loading = false;
       });
+      await AdminCache.saveRooms(page);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -59,12 +113,47 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
     }
   }
 
+  Future<void> _loadMore() async {
+    final from = _nextFrom;
+    if (from == null || _loading || _loadingMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await widget.app.api.adminRooms(limit: _pageSize, from: from);
+      if (!mounted) return;
+      setState(() {
+        _rooms = <AdminRoom>[..._rooms, ...page.rooms];
+        _nextFrom = page.nextFrom;
+        _loadingMore = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      showCapsuleToast(context, '加载下一页失败：${e.message}', isError: true);
+    } catch (e) {
+      debugPrint('加载下一页失败：$e');
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+    }
+  }
+
+  Future<void> _switchAddress(String url, String label) async {
+    await widget.app.updateSettings(baseUrl: url, token: widget.app.token);
+    if (!mounted) return;
+    showCapsuleToast(context, '已切换到 $url');
+    await _load(refresh: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final suspicious = _rooms.where((r) => r.suspicious).length;
     final rows = _onlySuspicious ? _rooms.where((r) => r.suspicious).toList() : _rooms;
+    final updated = _updatedAt == null
+        ? ''
+        : _fromCache
+            ? ' · 上次数据 ${_clock(_updatedAt!)}'
+            : ' · 更新于 ${_clock(_updatedAt!)}';
 
     return Scaffold(
       appBar: pageAppBar(
@@ -73,7 +162,7 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
         actions: <Widget>[
           IconButton(
             tooltip: '刷新',
-            onPressed: _loading ? null : () => _load(),
+            onPressed: _loading ? null : () => _load(refresh: true),
             icon: _loading
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.refresh_rounded),
@@ -81,15 +170,21 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: () => _load(silent: true),
+        onRefresh: () => _load(silent: true, refresh: true),
         child: ListView(
+          controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
           children: <Widget>[
             Text(
-              '${_rooms.length} 个房间 · $suspicious 个疑似废弃',
+              '$_total 个房间 · $suspicious 个疑似废弃$updated',
               style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
+            if (_partial) ...<Widget>[
+              const SizedBox(height: 6),
+              Text('部分统计没取到（Synapse 超时），数字可能偏小',
+                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.error)),
+            ],
             const SizedBox(height: 12),
             Row(
               children: <Widget>[
@@ -104,13 +199,35 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
                   selected: _onlySuspicious,
                   onSelected: (_) => setState(() => _onlySuspicious = true),
                 ),
+                const Spacer(),
+                if (_loading)
+                  const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
               ],
             ),
             const SizedBox(height: 12),
-            if (_error != null)
-              SectionError(title: '房间列表没读到', message: _error!, onRetry: () => _load()),
-            if (_error == null && !_loading && rows.isEmpty) const EmptyCard(text: '没有符合条件的房间'),
-            if (_error == null)
+            if (_error != null && _rooms.isEmpty)
+              SectionError(
+                title: '房间列表没读到',
+                message: _error!,
+                onRetry: () => _load(),
+                action: AddressSwitchButton(
+                  currentBaseUrl: widget.app.baseUrl,
+                  onSwitch: _switchAddress,
+                ),
+              ),
+            if (_error != null && _rooms.isNotEmpty)
+              SectionError(
+                title: '这次没更新成功',
+                message: '$_error!\n下面显示的是上次读到的数据，点「重试」再拉一次。',
+                onRetry: () => _load(),
+                action: AddressSwitchButton(
+                  currentBaseUrl: widget.app.baseUrl,
+                  onSwitch: _switchAddress,
+                ),
+              ),
+            if (_error == null && !_loading && rows.isEmpty)
+              const EmptyCard(text: '没有符合条件的房间'),
+            if (rows.isNotEmpty)
               Card.outlined(
                 child: Column(
                   children: <Widget>[
@@ -127,7 +244,7 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
                         onTap: () async {
                           await Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
-                              builder: (_) => AdminRoomPage(api: widget.api, roomId: rows[i].roomId),
+                              builder: (_) => AdminRoomPage(api: widget.app.api, roomId: rows[i].roomId),
                             ),
                           );
                           if (mounted) reloadSoon(this, _load);
@@ -136,6 +253,17 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
                     ],
                   ],
                 ),
+              ),
+            if (_loadingMore)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+              ),
+            if (!_loadingMore && _nextFrom == null && rows.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text('全部 $_total 个都在这里了',
+                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
               ),
             const SizedBox(height: 16),
             Text(
@@ -147,6 +275,13 @@ class _AdminRoomsPageState extends State<AdminRoomsPage> {
       ),
     );
   }
+}
+
+String _clock(DateTime at) {
+  final diff = DateTime.now().difference(at);
+  if (diff.inMinutes < 1) return '刚刚';
+  if (diff.inMinutes < 60) return '${diff.inMinutes} 分钟前';
+  return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
 }
 
 class AdminRoomPage extends StatefulWidget {

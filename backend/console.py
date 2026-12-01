@@ -30,7 +30,7 @@ from pathlib import Path
 
 import httpx
 import psutil
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 BASE = Path(r"C:\matrix-ai")
@@ -41,7 +41,7 @@ HS_YAML = BASE / "synapse-data" / "homeserver.yaml"
 LOGDIR = BASE / "logs"
 CONSOLE_LOG = LOGDIR / "console.log"
 
-VERSION = "0.8.1"
+VERSION = "0.10.0"
 
 OLLAMA = "http://127.0.0.1:11434"
 SYNAPSE = "http://127.0.0.1:8008"
@@ -592,10 +592,38 @@ async def edit_provider(pid: str, body: dict, authorization: str | None = Header
         p["vision_model"] = str(body.get("visionModel") or body.get("vision_model") or "").strip()
     if body.get("enabled") is not None:
         p["enabled"] = bool(body["enabled"])
+    # 上下文长度：0 或空表示「按接口/内置表自动判断」
+    if body.get("ctxOverride") is not None or body.get("ctx_override") is not None:
+        raw = body.get("ctxOverride") if body.get("ctxOverride") is not None else body.get("ctx_override")
+        try:
+            value = int(raw or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "上下文长度要填数字（token 数）")
+        if value < 0:
+            raise HTTPException(400, "上下文长度不能是负数")
+        p["ctx_override"] = value or None
+    if body.get("balanceAdapter") is not None or body.get("balance_adapter") is not None:
+        raw = body.get("balanceAdapter") if body.get("balanceAdapter") is not None else body.get("balance_adapter")
+        p["balance_adapter"] = str(raw or "").strip() or None
 
     save_cfg(cfg)
     log("修改供应商 %s" % pid)
     return ok(provider_view(p, cfg.get("active_provider") or ""))
+
+
+
+@app.get("/api/providers/{pid}/meta")
+async def provider_meta(pid: str, refresh: int = 0, authorization: str | None = Header(None)):
+    """上下文长度 + 余额。两条路各自独立，谁挂了都不影响另一个。"""
+    check_token(authorization)
+    cfg = load_cfg()
+    p = provider_conflict(cfg, pid)
+    try:
+        data = await provider_meta_mod.meta(p, force=bool(refresh))
+    except Exception as exc:  # noqa: BLE001
+        log("查供应商 %s 的上下文/余额失败：%s" % (pid, exc))
+        raise HTTPException(400, "查上下文/余额失败：%s" % exc) from exc
+    return ok(data)
 
 
 @app.delete("/api/providers/{pid}")
@@ -1255,7 +1283,8 @@ async def set_window(body: dict, authorization: str | None = Header(None)):
 
 
 # ---------------------------------------------------------------- 管理：账号与群聊
-import admin_ops  # noqa: E402  Synapse 管理操作都收在那一个文件里
+import admin_ops
+import provider_meta as provider_meta_mod  # noqa: E402  Synapse 管理操作都收在那一个文件里
 
 
 def _admin_error(exc):
@@ -1276,14 +1305,15 @@ async def admin_health(authorization: str | None = Header(None)):
 
 
 @app.get("/api/admin/users")
-async def admin_users(refresh: int = 0, authorization: str | None = Header(None)):
+async def admin_users(limit: int = 50, from_: int = Query(0, alias="from"),
+                      refresh: int = 0, authorization: str | None = Header(None)):
     check_token(authorization)
     try:
-        rows = await admin_ops.users(force=bool(refresh))
+        page = await admin_ops.users(limit=limit, offset=from_, force=bool(refresh))
     except admin_ops.AdminError as exc:
         raise _admin_error(exc) from exc
-    return ok({"users": rows, "total": len(rows),
-               "suspicious": sum(1 for u in rows if u["suspicious"])})
+    page["suspicious"] = sum(1 for u in page["users"] if u["suspicious"])
+    return ok(page)
 
 
 @app.get("/api/admin/users/{uid:path}")
@@ -1353,14 +1383,15 @@ async def admin_user_delete(uid: str, confirm: str = "", authorization: str | No
 
 
 @app.get("/api/admin/rooms")
-async def admin_rooms(refresh: int = 0, authorization: str | None = Header(None)):
+async def admin_rooms(limit: int = 50, from_: int = Query(0, alias="from"),
+                      refresh: int = 0, authorization: str | None = Header(None)):
     check_token(authorization)
     try:
-        rows = await admin_ops.rooms(force=bool(refresh))
+        page = await admin_ops.rooms(limit=limit, offset=from_, force=bool(refresh))
     except admin_ops.AdminError as exc:
         raise _admin_error(exc) from exc
-    return ok({"rooms": rows, "total": len(rows),
-               "suspicious": sum(1 for r in rows if r["suspicious"])})
+    page["suspicious"] = sum(1 for r in page["rooms"] if r["suspicious"])
+    return ok(page)
 
 
 @app.get("/api/admin/rooms/{rid:path}")
@@ -1417,6 +1448,103 @@ async def admin_room_delete(rid: str, confirm: str = "", authorization: str | No
     except admin_ops.AdminError as exc:
         raise _admin_error(exc) from exc
 
+
+
+# ---------------------------------------------------------------- 搜索 & 定时任务
+import uuid  # noqa: E402
+import message_search  # noqa: E402
+import task_runner  # noqa: E402
+
+task_runner.start_background_loop()
+
+
+@app.get("/api/search")
+async def api_search(
+    q: str = "",
+    room: str | None = None,
+    sender: str | None = None,
+    from_ts: int | None = Query(None, alias="from"),
+    to_ts: int | None = Query(None, alias="to"),
+    limit: int = 30,
+    offset: int = 0,
+    authorization: str | None = Header(None),
+):
+    check_token(authorization)
+    keyword = (q or "").strip()
+    if len(keyword) == 1:
+        raise HTTPException(400, "关键字太短了，至少两个字")
+    try:
+        data = await message_search.search(keyword, room=room, sender=sender, from_ts=from_ts, to_ts=to_ts, limit=limit, offset=offset)
+    except TimeoutError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, "搜索失败：%s" % exc) from exc
+    return ok(data)
+
+
+@app.get("/api/tasks")
+async def api_tasks(authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = task_runner.load()
+    rows = [task_runner.public_view(t) for t in cfg.get("tasks") or []]
+    return ok({"tasks": rows, "file": str(task_runner.TASKS_FILE)})
+
+
+@app.post("/api/tasks")
+async def api_task_create(body: dict | None = None, authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = task_runner.load()
+    merged = dict(body or {})
+    merged.setdefault("id", uuid.uuid4().hex[:8])
+    item = task_runner._clean_task(merged)
+    if not item:
+        raise HTTPException(400, "名字、内容和房间都得填")
+    if task_runner.find(cfg, item["id"]):
+        raise HTTPException(400, "这个任务 id 已经存在")
+    cfg["tasks"].append(item)
+    task_runner.save(cfg)
+    return ok(task_runner.public_view(item))
+
+
+@app.patch("/api/tasks/{tid}")
+async def api_task_update(tid: str, body: dict | None = None, authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = task_runner.load()
+    task = task_runner.find(cfg, tid)
+    if not task:
+        raise HTTPException(404, "没有这个任务：%s" % tid)
+    merged = {**task, **(body or {})}
+    merged["id"] = tid
+    item = task_runner._clean_task(merged)
+    if not item:
+        raise HTTPException(400, "名字、内容和房间都得填")
+    cfg["tasks"] = [item if t["id"] == tid else t for t in cfg["tasks"]]
+    task_runner.save(cfg)
+    return ok(task_runner.public_view(item))
+
+
+@app.delete("/api/tasks/{tid}")
+async def api_task_delete(tid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = task_runner.load()
+    if not task_runner.find(cfg, tid):
+        raise HTTPException(404, "没有这个任务：%s" % tid)
+    cfg["tasks"] = [t for t in cfg["tasks"] if t["id"] != tid]
+    task_runner.save(cfg)
+    return ok({"deleted": tid})
+
+
+@app.post("/api/tasks/{tid}/run")
+async def api_task_run(tid: str, authorization: str | None = Header(None)):
+    check_token(authorization)
+    cfg = task_runner.load()
+    task = task_runner.find(cfg, tid)
+    if not task:
+        raise HTTPException(404, "没有这个任务：%s" % tid)
+    result = await task_runner.run_task(task)
+    task_runner.mark_run(task, result)
+    task_runner.save(cfg)
+    return ok({"id": tid, "name": task["name"], **result})
 
 # ---------------------------------------------------------------- 启动
 if __name__ == "__main__":

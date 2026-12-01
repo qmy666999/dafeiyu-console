@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api/console.dart';
@@ -31,6 +33,10 @@ class ProvidersViewState extends State<ProvidersView> {
   bool _started = false;
   String? _expandedId;
 
+  /// 上下文 / 余额：按供应商懒查，查到一条显示一条，任何一条挂了不影响别的。
+  final Map<String, ProviderMeta> _metas = <String, ProviderMeta>{};
+  final Set<String> _metaLoading = <String>{};
+
   @override
   void initState() {
     super.initState();
@@ -46,6 +52,29 @@ class ProvidersViewState extends State<ProvidersView> {
   }
 
   bool get busy => _switching;
+
+  Future<void> _loadMetas({bool refresh = false}) async {
+    for (final provider in _providers) {
+      if (!refresh && _metas.containsKey(provider.id)) continue;
+      unawaited(_loadMeta(provider.id, refresh: refresh));
+    }
+  }
+
+  Future<void> _loadMeta(String id, {bool refresh = false}) async {
+    if (_metaLoading.contains(id)) return;
+    _metaLoading.add(id);
+    try {
+      final meta = await widget.app.api.providerMeta(id, refresh: refresh);
+      if (!mounted) return;
+      setState(() => _metas[id] = meta);
+    } on ApiException catch (e) {
+      debugPrint('查 $id 的上下文/余额失败：${e.message}');
+    } catch (e) {
+      debugPrint('查 $id 的上下文/余额失败：$e');
+    } finally {
+      _metaLoading.remove(id);
+    }
+  }
 
   /// 供 AppBar 的刷新按钮调用。
   Future<void> reload({bool silent = false}) async {
@@ -81,6 +110,7 @@ class ProvidersViewState extends State<ProvidersView> {
           _started = true;
         });
       }
+        unawaited(_loadMetas());
     }
   }
 
@@ -316,6 +346,8 @@ class ProvidersViewState extends State<ProvidersView> {
                         style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                         overflow: TextOverflow.ellipsis,
                       ),
+                      const SizedBox(height: 4),
+                      _metaLine(theme, provider),
                     ],
                   ),
                 ),
@@ -329,6 +361,138 @@ class ProvidersViewState extends State<ProvidersView> {
         ),
         if (expanded) _modelChooser(theme, provider),
       ],
+    );
+  }
+
+  /// 两行小字：上下文一行、余额一行。余额点开看明细。
+  Widget _metaLine(ThemeData theme, ProviderInfo provider) {
+    final scheme = theme.colorScheme;
+    final meta = _metas[provider.id];
+    final loading = _metaLoading.contains(provider.id);
+    final style = theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, fontSize: 12);
+
+    final String ctxText;
+    if (meta == null) {
+      ctxText = loading ? '上下文读取中…' : '上下文待读取';
+    } else if (!meta.ctxKnown) {
+      ctxText = '上下文 未知（可在编辑里手填）';
+    } else if (provider.isLocal) {
+      final running = meta.runningContext == null
+          ? '当前未加载'
+          : '当前运行 ${ProviderMeta.shortTokens(meta.runningContext)}';
+      ctxText = '模型支持 ${ProviderMeta.shortTokens(meta.contextWindow)} · $running';
+    } else {
+      final out = meta.maxOutput == null ? '' : ' · 最大输出 ${ProviderMeta.shortTokens(meta.maxOutput)}';
+      ctxText = '上下文 ${ProviderMeta.shortTokens(meta.contextWindow)}$out';
+    }
+
+    final balance = meta?.balance;
+    final balanceText = balance == null ? '余额待读取' : balance.line;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(ctxText, style: style, overflow: TextOverflow.ellipsis),
+        const SizedBox(height: 2),
+        InkWell(
+          onTap: () => _showBalance(provider, meta),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    balanceText,
+                    style: style?.copyWith(
+                      color: balance?.error != null ? scheme.error : scheme.onSurfaceVariant,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(Icons.info_outline_rounded, size: 13, color: scheme.onSurfaceVariant),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showBalance(ProviderInfo provider, ProviderMeta? meta) async {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final balance = meta?.balance;
+    final rows = <List<String>>[
+      if (balance != null && balance.supported) ...<List<String>>[
+        <String>['总额', balance.total == null ? '未知' : '${balance.symbol}${balance.total!.toStringAsFixed(2)}'],
+        <String>['赠送', balance.granted == null ? '—' : '${balance.symbol}${balance.granted!.toStringAsFixed(2)}'],
+        <String>['充值', balance.toppedUp == null ? '—' : '${balance.symbol}${balance.toppedUp!.toStringAsFixed(2)}'],
+        <String>['可用', balance.available == null ? '未知' : '${balance.symbol}${balance.available!.toStringAsFixed(2)}'],
+      ],
+      <String>['更新时间', balance?.checkedAt ?? '还没查过'],
+    ];
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('${provider.name} 的余额', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              balance == null
+                  ? '余额还没读到'
+                  : balance.error != null
+                      ? balance.error!
+                      : balance.supported
+                          ? '来自供应商的官方余额接口'
+                          : (balance.reason ?? '这家不支持查询余额'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: balance?.error != null ? scheme.error : scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (final row in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: 88,
+                      child: Text(row[0], style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+                    ),
+                    Expanded(child: Text(row[1], style: theme.textTheme.bodyMedium)),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                FilledButton.tonalIcon(
+                  onPressed: () async {
+                    Navigator.of(sheetContext).pop();
+                    await _loadMeta(provider.id, refresh: true);
+                  },
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('刷新'),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(),
+                  child: const Text('关闭'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -442,6 +606,8 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
   late final TextEditingController _baseUrl;
   late final TextEditingController _apiKey;
   late final TextEditingController _modelInput;
+  late final TextEditingController _ctxOverride;
+  String? _balanceAdapter;
 
   final List<String> _models = <String>[];
   bool _vision = false;
@@ -506,6 +672,14 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
   }
 
   String get _activeModel => _models.isEmpty ? '' : _models.first;
+
+  /// 0 → 表示「按接口 / 内置表自动判断」，所以传的是 0 而不是 null。
+  int get _ctxValue {
+    final text = _ctxOverride.text.trim();
+    if (text.isEmpty) return 0;
+    final n = int.tryParse(text.replaceAll(RegExp(r'[,_\\s]'), ''));
+    return n == null || n < 0 ? 0 : n;
+  }
 
   bool _validate() {
     if (_name.text.trim().isEmpty) {
@@ -635,6 +809,7 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
       return;
     }
     setState(() => _busy = true);
+    setState(() => _busy = true);
     showBlocking(context, '正在保存…');
     try {
       if (_isEdit) {
@@ -646,9 +821,11 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
           models: _models,
           activeModel: _activeModel,
           vision: _vision,
+          ctxOverride: _ctxValue,
+          balanceAdapter: _balanceAdapter,
         );
       } else {
-        await widget.app.api.addProvider(
+        final created = await widget.app.api.addProvider(
           name: _name.text.trim(),
           baseUrl: _baseUrl.text.trim(),
           apiKey: _apiKey.text.trim(),
@@ -656,6 +833,14 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
           activeModel: _activeModel,
           vision: _vision,
         );
+        // 新增接口只收基本字段，上下文 / 余额在 PATCH 里补一次。
+        if (_ctxValue > 0 || _balanceAdapter != null) {
+          await widget.app.api.updateProvider(
+            created.id,
+            ctxOverride: _ctxValue,
+            balanceAdapter: _balanceAdapter ?? '',
+          );
+        }
       }
       if (!mounted) return;
       Navigator.of(context, rootNavigator: true).pop();
@@ -836,6 +1021,50 @@ class _ProviderEditorPageState extends State<ProviderEditorPage> {
                       '云端多数不支持，拿不准就别勾。勾了发图会直接发给它。',
                       style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                     ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          SectionLabel('上下文与余额（可选）'),
+          const SizedBox(height: 8),
+          Card.outlined(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 14),
+              child: Column(
+                children: <Widget>[
+                  TextField(
+                    controller: _ctxOverride,
+                    enabled: !_busy,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: '上下文长度（token）',
+                      hintText: '例如 65536，留空则按接口 / 内置表自动判断',
+                      helperText: '留空：云端先看供应商 /models，再看内置对照表；本地看 Ollama 报告。',
+                      helperMaxLines: 2,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: (_balanceAdapter == null || _balanceAdapter!.isEmpty) ? '' : _balanceAdapter,
+                    decoration: const InputDecoration(
+                      labelText: '余额接口',
+                      helperText: '只在后端查，API Key 不会出现在 App 里。没配就显示「暂不支持」。',
+                      helperMaxLines: 2,
+                    ),
+                    items: const <DropdownMenuItem<String>>[
+                      DropdownMenuItem<String>(value: '', child: Text('不查询（暂不支持）')),
+                      DropdownMenuItem<String>(value: 'deepseek', child: Text('DeepSeek')),
+                      DropdownMenuItem<String>(value: 'moonshot', child: Text('Moonshot / Kimi')),
+                      DropdownMenuItem<String>(value: 'openrouter', child: Text('OpenRouter')),
+                      DropdownMenuItem<String>(value: 'siliconflow', child: Text('硅基流动')),
+                    ],
+                    onChanged: _busy
+                        ? null
+                        : (value) => setState(() {
+                              _balanceAdapter = (value == null || value.isEmpty) ? null : value;
+                            }),
                   ),
                 ],
               ),

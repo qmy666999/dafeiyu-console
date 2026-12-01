@@ -660,6 +660,23 @@ class AdminUser {
     return bits.join(' · ');
   }
 
+  /// 缓存到 shared_preferences 用：字段名和 fromJson 保持一致。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'user_id': userId,
+        'display_name': displayName,
+        'room_count': roomCount,
+        'message_count': messageCount,
+        'last_seen_at': lastSeenAt,
+        'last_seen_days': lastSeenDays,
+        'created_at': createdAt,
+        'is_owner': isOwner,
+        'is_bot': isBot,
+        'is_admin': isAdmin,
+        'deactivated': deactivated,
+        'flags': flags,
+        'suspicious': suspicious,
+      };
+
   factory AdminUser.fromJson(Map<String, dynamic> d) => AdminUser(
         userId: '${d['user_id'] ?? ''}',
         displayName: '${d['display_name'] ?? ''}',
@@ -746,6 +763,18 @@ class AdminRoom {
     bits.add(lastMessageAt == null ? '没有消息' : '最后 $lastMessageAt');
     return bits.join(' · ');
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'room_id': roomId,
+        'name': name,
+        'members': members,
+        'messages': messages,
+        'media_count': mediaCount,
+        'last_message_at': lastMessageAt,
+        'creator': creator,
+        'flags': flags,
+        'suspicious': suspicious,
+      };
 
   factory AdminRoom.fromJson(Map<String, dynamic> d) => AdminRoom(
         roomId: '${d['room_id'] ?? ''}',
@@ -843,5 +872,301 @@ class AdminRoomDetail extends AdminRoom {
         ],
         mediaBytes: _int(d['media_bytes']),
         createdAt: d['created_at'] as String?,
+      );
+}
+
+/// 管理分页：一页数据 + 总数 + 下一页起点（null 表示到底了）。
+class AdminUsersData {
+  const AdminUsersData({
+    required this.users,
+    required this.total,
+    required this.nextFrom,
+    required this.partial,
+    required this.suspicious,
+  });
+
+  final List<AdminUser> users;
+  final int total;
+  final int? nextFrom;
+  final bool partial;
+  final int suspicious;
+
+  bool get hasMore => nextFrom != null;
+
+  factory AdminUsersData.fromJson(Map<String, dynamic> d) {
+    final raw = d['users'];
+    final users = <AdminUser>[
+      if (raw is List)
+        for (final row in raw)
+          if (row is Map<String, dynamic>) AdminUser.fromJson(row),
+    ];
+    return AdminUsersData(
+      users: users,
+      total: _int(d['total']) ?? users.length,
+      nextFrom: _int(d['next_from']),
+      partial: d['partial'] == true,
+      suspicious: _int(d['suspicious']) ?? users.where((u) => u.suspicious).length,
+    );
+  }
+}
+
+class AdminRoomsData {
+  const AdminRoomsData({
+    required this.rooms,
+    required this.total,
+    required this.nextFrom,
+    required this.partial,
+    required this.suspicious,
+  });
+
+  final List<AdminRoom> rooms;
+  final int total;
+  final int? nextFrom;
+  final bool partial;
+  final int suspicious;
+
+  bool get hasMore => nextFrom != null;
+
+  factory AdminRoomsData.fromJson(Map<String, dynamic> d) {
+    final raw = d['rooms'];
+    final rooms = <AdminRoom>[
+      if (raw is List)
+        for (final row in raw)
+          if (row is Map<String, dynamic>) AdminRoom.fromJson(row),
+    ];
+    return AdminRoomsData(
+      rooms: rooms,
+      total: _int(d['total']) ?? rooms.length,
+      nextFrom: _int(d['next_from']),
+      partial: d['partial'] == true,
+      suspicious: _int(d['suspicious']) ?? rooms.where((r) => r.suspicious).length,
+    );
+  }
+}
+
+/// 供应商的上下文与余额（`GET /api/providers/{id}/meta`）。
+class ProviderMeta {
+  const ProviderMeta({
+    this.providerId = '',
+    this.model,
+    this.kind,
+    required this.contextWindow,
+    required this.maxOutput,
+    required this.ctxSource,
+    required this.runningContext,
+    required this.paramSize,
+    required this.quantization,
+    required this.balance,
+    required this.error,
+  });
+
+  final String providerId;
+  final String? model;
+  final String? kind;
+  final int? contextWindow;
+  final int? maxOutput;
+  final String ctxSource; // user / api / table / ollama_show / unknown
+  final int? runningContext;
+  final String? paramSize;
+  final String? quantization;
+  final ProviderBalance balance;
+  final String? error;
+
+  bool get ctxKnown => contextWindow != null && contextWindow! > 0;
+
+  /// 65536 → 64K；32768 → 32K；131072 → 128K；零碎数字保留一位小数。
+  static String shortTokens(int? n) {
+    if (n == null || n <= 0) return '未知';
+    if (n >= 1024) {
+      final k = n / 1024;
+      return k >= 10 ? '${k.round()}K' : '${k.toStringAsFixed(1)}K';
+    }
+    return '$n';
+  }
+
+  String get contextLabel {
+    if (!ctxKnown) return '未知';
+    final bits = <String>['上下文 ${shortTokens(contextWindow)}'];
+    if (maxOutput != null && maxOutput! > 0) bits.add('输出 ${shortTokens(maxOutput)}');
+    return bits.join(' · ');
+  }
+
+  String get sourceLabel => switch (ctxSource) {
+        'user' => '手动填写',
+        'api' => '接口返回',
+        'table' => '内置对照表',
+        'ollama_show' => 'Ollama 报告',
+        _ => '未知',
+      };
+
+  /// 后端返回的是 {provider, model, kind, context:{...}, balance:{...}}，
+  /// 上下文和余额是两条独立的路，任何一条挂了另一条照常显示。
+  factory ProviderMeta.fromJson(Map<String, dynamic> d) {
+    final ctx = d['context'];
+    final c = ctx is Map<String, dynamic> ? ctx : const <String, dynamic>{};
+    final b = d['balance'];
+    return ProviderMeta(
+      providerId: '${d['provider'] ?? ''}',
+      model: d['model'] as String?,
+      kind: d['kind'] as String?,
+      contextWindow: _int(c['contextWindow']),
+      maxOutput: _int(c['maxOutput']),
+      ctxSource: '${c['source'] ?? 'unknown'}',
+      runningContext: _int(c['runningContext']),
+      paramSize: c['paramSize'] as String?,
+      quantization: c['quantization'] as String?,
+      balance: b is Map<String, dynamic> ? ProviderBalance.fromJson(b) : const ProviderBalance.unknown(),
+      error: c['error'] as String?,
+    );
+  }
+}
+
+class ProviderBalance {
+  const ProviderBalance({
+    required this.supported,
+    required this.currency,
+    required this.total,
+    required this.granted,
+    required this.toppedUp,
+    required this.available,
+    required this.checkedAt,
+    required this.reason,
+    required this.error,
+  });
+
+  const ProviderBalance.unknown()
+      : supported = false,
+        currency = '',
+        total = null,
+        granted = null,
+        toppedUp = null,
+        available = null,
+        checkedAt = null,
+        reason = '还没查过',
+        error = null;
+
+  final bool supported;
+  final String currency;
+  final double? total;
+  final double? granted;
+  final double? toppedUp;
+  final double? available;
+  final String? checkedAt;
+  final String? reason;
+  final String? error;
+
+  String get symbol => switch (currency.toUpperCase()) {
+        'CNY' || 'RMB' => '¥',
+        'USD' => r'$',
+        _ => '',
+      };
+
+  /// 列表里那一行；查不到就说查不到，绝不显示 0。
+  String get line {
+    if (error != null) return '查询失败';
+    if (!supported) return reason ?? '暂不支持查询余额';
+    if (total == null) return '余额未知';
+    return '余额 $symbol${total!.toStringAsFixed(2)}';
+  }
+
+  factory ProviderBalance.fromJson(Map<String, dynamic> d) => ProviderBalance(
+        supported: d['supported'] == true,
+        currency: '${d['currency'] ?? ''}',
+        total: _double(d['total']),
+        granted: _double(d['granted']),
+        toppedUp: _double(d['toppedUp']),
+        available: _double(d['available']),
+        checkedAt: d['checkedAt'] as String?,
+        reason: d['reason'] as String?,
+        error: d['error'] as String?,
+      );
+}
+
+double? _double(Object? value) {
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value);
+  return null;
+}
+
+class SearchHit {
+  const SearchHit({required this.eventId, required this.roomId, required this.roomName, required this.sender, required this.senderName, required this.ts, required this.time, required this.body, required this.snippet});
+
+  final String eventId;
+  final String roomId;
+  final String roomName;
+  final String sender;
+  final String senderName;
+  final int ts;
+  final String time;
+  final String body;
+  final String snippet;
+
+  factory SearchHit.fromJson(Map<String, dynamic> d) {
+    final sender = (d['sender'] ?? '') as String? ?? '';
+    final local = sender.startsWith('@') ? sender.substring(1).split(':').first : sender;
+    final room = (d['roomName'] as String? ?? '');
+    return SearchHit(
+      eventId: d['eventId'] as String? ?? '',
+      roomId: d['roomId'] as String? ?? '',
+      roomName: room.isEmpty ? (d['roomId'] ?? '').toString().split(':').first : room,
+      sender: sender,
+      senderName: local.isEmpty ? '未知' : local,
+      ts: _int(d['ts']) ?? 0,
+      time: d['time'] as String? ?? '',
+      body: d['body'] as String? ?? '',
+      snippet: d['snippet'] as String? ?? '',
+    );
+  }
+}
+
+class SearchResult {
+  const SearchResult({required this.query, required this.total, required this.hasMore, required this.nextOffset, required this.hits, required this.elapsedMs});
+
+  final String query;
+  final int total;
+  final bool hasMore;
+  final int? nextOffset;
+  final List<SearchHit> hits;
+  final int elapsedMs;
+
+  factory SearchResult.fromJson(Map<String, dynamic> d) {
+    final rows = (d['hits'] as List<dynamic>? ?? <dynamic>[])
+        .whereType<Map<String, dynamic>>()
+        .map(SearchHit.fromJson)
+        .toList();
+    return SearchResult(
+      query: d['query'] as String? ?? '',
+      total: _int(d['total']) ?? rows.length,
+      hasMore: d['hasMore'] == true,
+      nextOffset: _int(d['nextOffset']),
+      hits: rows,
+      elapsedMs: _int(d['elapsedMs']) ?? 0,
+    );
+  }
+}
+
+class TaskInfo {
+  const TaskInfo({required this.id, required this.name, required this.enabled, required this.roomId, required this.roomName, required this.text, required this.scheduleLabel, required this.lastResult, required this.nextRunLabel});
+
+  final String id;
+  final String name;
+  final bool enabled;
+  final String roomId;
+  final String roomName;
+  final String text;
+  final String scheduleLabel;
+  final String lastResult;
+  final String nextRunLabel;
+
+  factory TaskInfo.fromJson(Map<String, dynamic> d) => TaskInfo(
+        id: d['id'] as String? ?? '',
+        name: d['name'] as String? ?? '',
+        enabled: d['enabled'] == true,
+        roomId: d['roomId'] as String? ?? '',
+        roomName: d['roomName'] as String? ?? '',
+        text: d['text'] as String? ?? '',
+        scheduleLabel: d['scheduleLabel'] as String? ?? '',
+        lastResult: d['lastResult'] as String? ?? '',
+        nextRunLabel: d['nextRunLabel'] as String? ?? '',
       );
 }

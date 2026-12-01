@@ -1,48 +1,104 @@
 import 'package:flutter/material.dart';
 
+import '../admin_cache.dart';
 import '../api/console.dart';
+import '../app_state.dart';
 import '../widgets/ui.dart';
 
-/// 账号管理：一页列表 + 点进去看单个账号。
+/// 账号管理：一页一页拉，进页面先用上次的数据顶着。
+///
+/// 三个状态必须分得清：正在读 / 读到了 / 读不到（带原因）。
+/// 读不到时不再显示「正在读…」，也不会白屏——有缓存就先摆缓存。
 class AdminUsersPage extends StatefulWidget {
-  const AdminUsersPage({super.key, required this.api});
+  const AdminUsersPage({super.key, required this.app});
 
-  final ApiClient api;
+  final AppState app;
 
   @override
   State<AdminUsersPage> createState() => _AdminUsersPageState();
 }
 
 class _AdminUsersPageState extends State<AdminUsersPage> {
+  static const int _pageSize = 50;
+
+  final ScrollController _scroll = ScrollController();
   List<AdminUser> _users = const <AdminUser>[];
+  int _total = 0;
+  int? _nextFrom;
+  bool _partial = false;
   String? _error;
-  bool _loading = true;
+  bool _loading = false;
+  bool _loadingMore = false;
   bool _onlySuspicious = false;
+  DateTime? _updatedAt;
+  bool _fromCache = false;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _scroll.addListener(_onScroll);
+    _boot();
   }
 
-  Future<void> _load({bool silent = false}) async {
-    if (!silent) setState(() => _loading = true);
+  @override
+  void dispose() {
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (position.pixels >= position.maxScrollExtent - 240) {
+      _loadMore();
+    }
+  }
+
+  /// 先摆上次的缓存（不白屏），再去拉第一页。
+  Future<void> _boot() async {
+    final cached = await AdminCache.loadUsers();
+    if (!mounted) return;
+    if (cached != null && cached.rows.isNotEmpty) {
+      setState(() {
+        _users = cached.rows;
+        _total = cached.total;
+        _updatedAt = cached.at;
+        _fromCache = true;
+      });
+    }
+    await _load(silent: cached != null && cached.rows.isNotEmpty);
+  }
+
+  Future<void> _load({bool silent = false, bool refresh = false}) async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      if (!silent) _error = null;
+    });
     try {
-      final rows = await widget.api.adminUsers(refresh: true);
+      final page = await widget.app.api.adminUsers(limit: _pageSize, from: 0, refresh: refresh);
       if (!mounted) return;
       setState(() {
-        _users = rows;
+        _users = page.users;
+        _total = page.total;
+        _nextFrom = page.nextFrom;
+        _partial = page.partial;
         _error = null;
+        _updatedAt = DateTime.now();
+        _fromCache = false;
         _loading = false;
       });
+      await AdminCache.saveUsers(page);
     } on ApiException catch (e) {
+      debugPrint('拉账号列表失败：${e.message}');
       if (!mounted) return;
       setState(() {
         _error = e.message;
         _loading = false;
       });
     } catch (e) {
-      debugPrint('拉账号列表失败：$e');
+      debugPrint('拉账号列表失败（未知异常）：$e');
       if (!mounted) return;
       setState(() {
         _error = '$e';
@@ -51,12 +107,47 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
     }
   }
 
+  Future<void> _loadMore() async {
+    final from = _nextFrom;
+    if (from == null || _loading || _loadingMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await widget.app.api.adminUsers(limit: _pageSize, from: from);
+      if (!mounted) return;
+      setState(() {
+        _users = <AdminUser>[..._users, ...page.users];
+        _nextFrom = page.nextFrom;
+        _loadingMore = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      showCapsuleToast(context, '加载下一页失败：${e.message}', isError: true);
+    } catch (e) {
+      debugPrint('加载下一页失败：$e');
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+    }
+  }
+
+  Future<void> _switchAddress(String url, String label) async {
+    await widget.app.updateSettings(baseUrl: url, token: widget.app.token);
+    if (!mounted) return;
+    showCapsuleToast(context, '已切换到 $url');
+    await _load(refresh: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final suspicious = _users.where((u) => u.suspicious).length;
     final rows = _onlySuspicious ? _users.where((u) => u.suspicious).toList() : _users;
+    final suspicious = _users.where((u) => u.suspicious).length;
+    final updated = _updatedAt == null
+        ? ''
+        : _fromCache
+            ? ' · 上次数据 ${_timeLabel(_updatedAt!)}'
+            : ' · 更新于 ${_timeLabel(_updatedAt!)}';
 
     return Scaffold(
       appBar: pageAppBar(
@@ -65,7 +156,7 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
         actions: <Widget>[
           IconButton(
             tooltip: '刷新',
-            onPressed: _loading ? null : () => _load(),
+            onPressed: _loading ? null : () => _load(refresh: true),
             icon: _loading
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.refresh_rounded),
@@ -73,15 +164,23 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: () => _load(silent: true),
+        onRefresh: () => _load(silent: true, refresh: true),
         child: ListView(
+          controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
           children: <Widget>[
             Text(
-              '${_users.length} 个用户 · $suspicious 个疑似废弃',
+              '$_total 个用户 · $suspicious 个疑似废弃$updated',
               style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
+            if (_partial) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                '部分统计没取到（Synapse 超时），数字可能偏小',
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+              ),
+            ],
             const SizedBox(height: 12),
             Row(
               children: <Widget>[
@@ -96,17 +195,35 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
                   selected: _onlySuspicious,
                   onSelected: (_) => setState(() => _onlySuspicious = true),
                 ),
+                const Spacer(),
+                if (_loading)
+                  const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
               ],
             ),
             const SizedBox(height: 12),
-            if (_error != null)
+            if (_error != null && _users.isEmpty)
               SectionError(
                 title: '账号列表没读到',
                 message: _error!,
                 onRetry: () => _load(),
+                action: AddressSwitchButton(
+                  currentBaseUrl: widget.app.baseUrl,
+                  onSwitch: _switchAddress,
+                ),
               ),
-            if (_error == null && !_loading && rows.isEmpty) const EmptyCard(text: '没有符合条件的账号'),
-            if (_error == null)
+            if (_error != null && _users.isNotEmpty)
+              SectionError(
+                title: '这次没更新成功',
+                message: '$_error!\n下面显示的是上次读到的数据，点「重试」再拉一次。',
+                onRetry: () => _load(),
+                action: AddressSwitchButton(
+                  currentBaseUrl: widget.app.baseUrl,
+                  onSwitch: _switchAddress,
+                ),
+              ),
+            if (_error == null && !_loading && rows.isEmpty)
+              const EmptyCard(text: '没有符合条件的账号'),
+            if (rows.isNotEmpty)
               Card.outlined(
                 child: Column(
                   children: <Widget>[
@@ -117,7 +234,7 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
                         onTap: () async {
                           await Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
-                              builder: (_) => AdminUserPage(api: widget.api, userId: rows[i].userId),
+                              builder: (_) => AdminUserPage(api: widget.app.api, userId: rows[i].userId),
                             ),
                           );
                           if (mounted) reloadSoon(this, _load);
@@ -126,6 +243,17 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
                     ],
                   ],
                 ),
+              ),
+            if (_loadingMore)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+              ),
+            if (!_loadingMore && _nextFrom == null && rows.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text('全部 $_total 个都在这里了',
+                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
               ),
             const SizedBox(height: 16),
             Text(
@@ -137,6 +265,13 @@ class _AdminUsersPageState extends State<AdminUsersPage> {
       ),
     );
   }
+}
+
+String _timeLabel(DateTime at) {
+  final diff = DateTime.now().difference(at);
+  if (diff.inMinutes < 1) return '刚刚';
+  if (diff.inMinutes < 60) return '${diff.inMinutes} 分钟前';
+  return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
 }
 
 class _UserTile extends StatelessWidget {

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../app_state.dart';
+
 /// 从列表页回到上一页后，顺手把列表刷一遍（不 await，避免忘记）。
 void reloadSoon(State<StatefulWidget> host, Future<void> Function({bool silent}) reload) {
   if (!host.mounted) return;
@@ -365,6 +367,40 @@ class EmptyCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 连不上时摆在错误卡里的「换个地址试试」。
+///
+/// 家里填了远程、或者外面填了局域网，是最高频的两种填错；
+/// 直接把另一个地址做成按钮，点一下就走，不用进设置页翻。
+class AddressSwitchButton extends StatelessWidget {
+  const AddressSwitchButton({
+    super.key,
+    required this.currentBaseUrl,
+    required this.onSwitch,
+    this.color,
+  });
+
+  final String currentBaseUrl;
+  final Future<void> Function(String url, String label) onSwitch;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final target = currentBaseUrl == AppState.lanBaseUrl
+        ? (AppState.remoteBaseUrl, '用远程地址')
+        : (AppState.lanBaseUrl, '用局域网地址');
+    return TextButton.icon(
+      onPressed: () => onSwitch(target.$1, target.$2),
+      style: TextButton.styleFrom(
+        foregroundColor: color ?? Theme.of(context).colorScheme.onErrorContainer,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        visualDensity: VisualDensity.compact,
+      ),
+      icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+      label: Text(target.$2),
     );
   }
 }
