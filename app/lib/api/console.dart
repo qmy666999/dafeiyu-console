@@ -30,6 +30,10 @@ class ApiClient {
   final http.Client _client = http.Client();
 
   String get baseUrl => _baseUrl;
+
+  /// 播放器不能带请求头，试听音频用 ?token= 鉴权
+  String voiceAudioUrl(String name) =>
+      '$baseUrl/api/voice/audio/$name?token=${Uri.encodeComponent(_token)}';
   bool get hasToken => _token.isNotEmpty;
 
   Uri _uri(String path) {

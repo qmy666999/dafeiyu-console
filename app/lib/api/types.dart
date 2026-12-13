@@ -1422,6 +1422,7 @@ class VoiceTestResult {
     required this.durationMs,
     required this.elapsedMs,
     required this.refName,
+    required this.preview,
   });
 
   final String engine;
@@ -1429,6 +1430,7 @@ class VoiceTestResult {
   final int durationMs;
   final int elapsedMs;
   final String refName;
+  final String preview;
 
   factory VoiceTestResult.fromJson(Map<String, dynamic> json) {
     return VoiceTestResult(
@@ -1437,6 +1439,7 @@ class VoiceTestResult {
       durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
       elapsedMs: (json['elapsedMs'] as num?)?.toInt() ?? 0,
       refName: (json['ref'] ?? '').toString(),
+      preview: (json['preview'] ?? '').toString(),
     );
   }
 }

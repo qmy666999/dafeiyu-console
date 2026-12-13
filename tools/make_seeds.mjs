@@ -10,7 +10,7 @@ if (!token) {
   process.exit(1);
 }
 
-const base = 'build/web';
+const base = process.env.SEED_OUT || 'app/build/web';
 
 function page(name, serverUrl) {
   const html = `<!DOCTYPE html>

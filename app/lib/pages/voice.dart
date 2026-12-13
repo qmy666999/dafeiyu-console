@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../api/console.dart';
 import '../app_state.dart';
+import 'package:audioplayers/audioplayers.dart';
 import '../widgets/ui.dart';
 
 /// 语音服务：换嗓子（声音模型）和参考音频。
@@ -28,7 +29,9 @@ class _VoicePageState extends State<VoicePage> {
   String? _edgeVoice;
   String? _model;
 
+  final AudioPlayer _player = AudioPlayer();
   bool _testing = false;
+  bool _playing = false;
   VoiceTestResult? _lastTest;
   String? _testError;
 
@@ -38,8 +41,29 @@ class _VoicePageState extends State<VoicePage> {
   ApiClient get _api => widget.app.api;
 
   @override
+  void dispose() {
+    _player.dispose();
+    super.dispose();
+  }
+
+  Future<void> _playPreview(VoiceTestResult t) async {
+    if (t.preview.isEmpty) return;
+    try {
+      await _player.stop();
+      await _player.play(UrlSource(_api.voiceAudioUrl(t.preview)));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _testError = '播放失败：$e');
+    }
+  }
+
+  @override
   void initState() {
     super.initState();
+    _player.onPlayerStateChanged.listen((state) {
+      if (!mounted) return;
+      setState(() => _playing = state == PlayerState.playing);
+    });
     unawaited(_load());
   }
 
@@ -459,12 +483,25 @@ class _VoicePageState extends State<VoicePage> {
             Icon(Icons.graphic_eq_rounded, color: scheme.primary),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                '合成成功 · ${t.engine == 'local' ? '本地' : 'edge'} · '
-                '${(t.durationMs / 1000).toStringAsFixed(1)} 秒音频 · '
-                '耗时 ${(t.elapsedMs / 1000).toStringAsFixed(1)} 秒'
-                '${t.refName.isEmpty ? '' : ' · 参考 ${_shortName(t.refName)}'}',
-                style: theme.textTheme.bodyMedium,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '合成成功 · ${t.engine == 'local' ? '本地' : 'edge'} · '
+                    '${(t.durationMs / 1000).toStringAsFixed(1)} 秒音频 · '
+                    '耗时 ${(t.elapsedMs / 1000).toStringAsFixed(1)} 秒'
+                    '${t.refName.isEmpty ? '' : ' · 参考 ${_shortName(t.refName)}'}',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  if (t.preview.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: _playing ? () => _player.stop() : () => _playPreview(t),
+                      icon: Icon(_playing ? Icons.stop_rounded : Icons.play_arrow_rounded),
+                      label: Text(_playing ? '停止' : '播放试听'),
+                    ),
+                  ],
+                ],
               ),
             ),
           ],

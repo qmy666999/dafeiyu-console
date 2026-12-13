@@ -1,3 +1,15 @@
+## 0.13.1 (21) — 2026-12-13
+
+试听合成完可以在 App 里直接播放了。
+
+### 修复
+- **试听没有声音**：以前 `/api/voice/test` 只回统计，wav 留在试听子进程里就没了。现在合成结果会落到 `cache/voice_preview/preview_*.wav`，返回里带 `preview` 文件名。
+- 新增 `GET /api/voice/audio/{name}`（`audio/wav`，鉴权支持 `?token=`，只认 `preview_*.wav`）。
+- App 引入 `audioplayers`，试听卡片上多「播放试听 / 停止」按钮，可反复播放。
+
+### 版本
+- `0.13.1+21`；APK 20,020,838 字节，SHA256 `2cfe7d34d5d47a302fb431d653caefde7e2a4fd14e8956d8c88f1d8a8446bec6`。
+
 ## 0.13.0 (20) — 2026-12-13
 
 语音服务可以换声音了（以前只能到服务器上改）。
