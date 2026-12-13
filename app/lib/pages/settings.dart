@@ -391,7 +391,7 @@ class _ServerPageState extends State<_ServerPage> {
                       prefixIcon: const Icon(Icons.link_rounded),
                       errorText: _urlError,
                       helperText: '在家：http://192.168.31.154:9200（直连电脑 9200）\n'
-                          '出门：https://qmypc.tail7337aa.ts.net:8443/console（手机要开 Tailscale）',
+                          '出门：https://qmypc.tail7337aa.ts.net/console（公网直连，不用开 Tailscale）',
                       helperMaxLines: 3,
                     ),
                   ),

@@ -33,9 +33,9 @@ void main() {
     expect(app.appVersionLabel, '0.11.1 (15)');
   });
 
-  test('内置两个地址：局域网直连 9200、出门走 tailscale serve 的 8443', () {
+  test('内置两个地址：局域网直连 9200、出门走 Funnel 443 的 /console', () {
     expect(AppState.lanBaseUrl, 'http://192.168.31.154:9200');
-    expect(AppState.remoteBaseUrl, 'https://qmypc.tail7337aa.ts.net:8443/console');
+    expect(AppState.remoteBaseUrl, 'https://qmypc.tail7337aa.ts.net/console');
     expect(AppState.defaultBaseUrl, AppState.remoteBaseUrl);
   });
 

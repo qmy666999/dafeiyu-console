@@ -10,8 +10,9 @@ import 'api/console.dart';
 /// 启动时先出界面，再异步读本地设置（不碰网络）。
 class AppState extends ChangeNotifier {
   /// 出门（手机开着 Tailscale）走这条；Tailscale serve 把 /console 转给 9200，
-  /// 443 留给 Synapse，所以这里必须带 :8443。
-  static const String remoteBaseUrl = 'https://qmypc.tail7337aa.ts.net:8443/console';
+  /// 公网走 443 的 /console（Tailscale Funnel），手机不用装 Tailscale。
+  /// 旧地址 https://qmypc.tail7337aa.ts.net:8443/console 只在装了 Tailscale 时可用。
+  static const String remoteBaseUrl = 'https://qmypc.tail7337aa.ts.net/console';
 
   /// 在家同一 Wi-Fi：直连电脑的 9200，不经过 Tailscale。
   static const String lanBaseUrl = 'http://192.168.31.154:9200';
