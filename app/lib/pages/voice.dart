@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../api/console.dart';
@@ -37,6 +38,9 @@ class _VoicePageState extends State<VoicePage> {
 
   bool _saving = false;
   bool _restarting = false;
+  bool _uploading = false;
+  bool _expanded = false;
+  String _refQuery = '';
 
   ApiClient get _api => widget.app.api;
 
@@ -44,6 +48,46 @@ class _VoicePageState extends State<VoicePage> {
   void dispose() {
     _player.dispose();
     super.dispose();
+  }
+
+  Future<void> _uploadRef() async {
+    setState(() => _uploading = true);
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const <String>['wav'],
+      );
+      if (files.isEmpty) {
+        if (mounted) setState(() => _uploading = false);
+        return;
+      }
+      final file = files.first;
+      final bytes = await file.xFile.readAsBytes();
+      if (bytes.isEmpty) {
+        throw '文件是空的';
+      }
+      await _api.uploadVoiceRef(filename: file.name, bytes: bytes);
+      if (!mounted) return;
+      showCapsuleToast(context, '已上传到「待克隆」：${file.name}');
+      setState(() => _uploading = false);
+      await _load(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _uploading = false);
+      showCapsuleToast(context, '上传失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _moveRef(VoiceRef ref, String to) async {
+    try {
+      await _api.moveVoiceRef(name: ref.name, from: ref.dir, to: to);
+      if (!mounted) return;
+      showCapsuleToast(context, '已移动到「$to」：${ref.name}');
+      await _load(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      showCapsuleToast(context, '移动失败：$e', isError: true);
+    }
   }
 
   Future<void> _playPreview(VoiceTestResult t) async {
@@ -380,51 +424,129 @@ class _VoicePageState extends State<VoicePage> {
 
   Widget _refCard(ThemeData theme, VoiceInfo info) {
     final scheme = theme.colorScheme;
-    final refs = info.refs;
-    if (refs.isEmpty) {
-      return const EmptyCard(text: 'work / prompts 目录里没有 wav；放一个进去再刷新');
+    final query = _refQuery.trim().toLowerCase();
+    final all = info.refs;
+    final filtered = query.isEmpty
+        ? all
+        : all
+            .where((r) =>
+                r.name.toLowerCase().contains(query) || r.dir.toLowerCase().contains(query))
+            .toList();
+    final limit = _expanded ? filtered.length : 8;
+    final shown = filtered.take(limit).toList(growable: false);
+
+    Widget menuFor(VoiceRef ref) {
+      return PopupMenuButton<String>(
+        tooltip: '更多',
+        icon: Icon(Icons.more_vert_rounded, size: 20, color: scheme.onSurfaceVariant),
+        onSelected: (value) {
+          if (value == 'ref') {
+            setState(() => _ref = ref.path);
+          } else {
+            _moveRef(ref, value);
+          }
+        },
+        itemBuilder: (context) => <PopupMenuEntry<String>>[
+          const PopupMenuItem<String>(value: 'ref', child: Text('设为参考')),
+          const PopupMenuDivider(),
+          if (ref.dir != '待克隆')
+            const PopupMenuItem<String>(value: '待克隆', child: Text('移动到「待克隆」')),
+          if (ref.dir != '已克隆')
+            const PopupMenuItem<String>(value: '已克隆', child: Text('移动到「已克隆」')),
+          if (ref.dir != 'work')
+            const PopupMenuItem<String>(value: 'work', child: Text('移动到 work')),
+        ],
+      );
     }
-    final shown = refs.take(12).toList(growable: false);
+
     return Column(
       children: <Widget>[
-        Card.outlined(
-          margin: EdgeInsets.zero,
-          child: Column(
-            children: <Widget>[
-              for (var i = 0; i < shown.length; i++) ...<Widget>[
-                if (i > 0) const Divider(height: 1),
-                ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                  title: Text(
-                    shown[i].name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleSmall,
-                  ),
-                  subtitle: Text(
-                    '${shown[i].secondsLabel} · ${shown[i].sizeLabel} · ${shown[i].dir}',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  trailing: Icon(
-                    _ref == shown[i].path
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_unchecked_rounded,
-                    color: _ref == shown[i].path ? scheme.primary : scheme.onSurfaceVariant,
-                  ),
-                  onTap: () => setState(() => _ref = shown[i].path),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                decoration: const InputDecoration(
+                  hintText: '搜文件名或目录（待克隆 / 已克隆 / work）',
+                  isDense: true,
+                  prefixIcon: Icon(Icons.search_rounded, size: 18),
                 ),
-              ],
-            ],
+                onChanged: (value) => setState(() => _refQuery = value),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonalIcon(
+              onPressed: _uploading ? null : _uploadRef,
+              icon: _uploading
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.upload_file_rounded, size: 18),
+              label: Text(_uploading ? '上传中…' : '上传'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            '「待克隆」放准备学习/克隆的音频，「已克隆」放已经用过的；手机上可直接上传 wav。',
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ),
-        if (refs.length > shown.length)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              '还有 ${refs.length - shown.length} 个没显示，放新文件后刷新即可',
-              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        const SizedBox(height: 8),
+        if (all.isEmpty)
+          const EmptyCard(text: '还没有音频。点「上传」传一个 wav 到「待克隆」。')
+        else if (shown.isEmpty)
+          const EmptyCard(text: '没有匹配的文件，换个关键词试试。')
+        else
+          Card.outlined(
+            margin: EdgeInsets.zero,
+            child: Column(
+              children: <Widget>[
+                for (var i = 0; i < shown.length; i++) ...<Widget>[
+                  if (i > 0) const Divider(height: 1),
+                  ListTile(
+                    dense: true,
+                    contentPadding: const EdgeInsets.only(left: 14, right: 4, top: 2, bottom: 2),
+                    title: Text(
+                      shown[i].name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    subtitle: Text(
+                      '${shown[i].secondsLabel} · ${shown[i].sizeLabel} · ${shown[i].dir}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          _ref == shown[i].path
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          color: _ref == shown[i].path ? scheme.primary : scheme.onSurfaceVariant,
+                        ),
+                        menuFor(shown[i]),
+                      ],
+                    ),
+                    onTap: () => setState(() => _ref = shown[i].path),
+                  ),
+                ],
+              ],
             ),
+          ),
+        if (filtered.length > shown.length)
+          TextButton(
+            onPressed: () => setState(() => _expanded = true),
+            child: Text('展开全部（还有 ${filtered.length - shown.length} 个）'),
+          ),
+        if (_expanded && filtered.length > 8)
+          TextButton(
+            onPressed: () => setState(() => _expanded = false),
+            child: const Text('收起'),
           ),
         if (_engine == 'local' && _model != info.localModel)
           Padding(

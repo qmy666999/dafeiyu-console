@@ -802,6 +802,43 @@ class ApiClient {
     );
   }
 
+  /// 手机上传 wav 到服务器（原始字节，省掉 multipart 依赖）。
+  Future<void> uploadVoiceRef({
+    required String filename,
+    required List<int> bytes,
+    String folder = '待克隆',
+  }) async {
+    final path = '/api/voice/upload?name=${Uri.encodeQueryComponent(filename)}'
+        '&folder=${Uri.encodeQueryComponent(folder)}';
+    final uri = _uri(path);
+    try {
+      final response = await _client
+          .post(uri, headers: <String, String>{
+            ..._headers,
+            'Content-Type': 'application/octet-stream',
+          }, body: bytes)
+          .timeout(actionTimeout);
+      _decode(response, uri);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException(describeNetworkError(e, uri));
+    }
+  }
+
+  /// 在 待克隆 / 已克隆 / work / prompts 之间挪音频。
+  Future<void> moveVoiceRef({
+    required String name,
+    required String from,
+    required String to,
+  }) async {
+    await _post('/api/voice/move', <String, dynamic>{
+      'name': name,
+      'from': from,
+      'to': to,
+    }, actionTimeout);
+  }
+
   Future<VoiceTestResult> testVoice(String text) async {
     final body = await _post('/api/voice/test', <String, dynamic>{'text': text}, const Duration(seconds: 240));
     return VoiceTestResult.fromJson(_dataMap(body));
