@@ -1297,3 +1297,146 @@ class TaskInfo {
         nextRunLabel: d['nextRunLabel'] as String? ?? '',
       );
 }
+/// 一段可选的参考音频（本地 TTS 的“嗓子”）。
+class VoiceRef {
+  const VoiceRef({
+    required this.path,
+    required this.name,
+    required this.dir,
+    required this.size,
+    this.seconds,
+  });
+
+  final String path;
+  final String name;
+  final String dir;
+  final int size;
+  final double? seconds;
+
+  String get sizeLabel {
+    if (size >= 1024 * 1024) return '${(size / 1024 / 1024).toStringAsFixed(1)} MB';
+    return '${(size / 1024).toStringAsFixed(0)} KB';
+  }
+
+  String get secondsLabel => seconds == null ? '时长未知' : '${seconds!.toStringAsFixed(1)} 秒';
+
+  factory VoiceRef.fromJson(Map<String, dynamic> json) {
+    return VoiceRef(
+      path: (json['path'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      dir: (json['dir'] ?? '').toString(),
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      seconds: (json['seconds'] as num?)?.toDouble(),
+    );
+  }
+}
+
+/// 本地 TTS 的模型目录（checkpoints 下的一个文件夹）。
+class VoiceModel {
+  const VoiceModel({required this.id, required this.size});
+
+  final String id;
+  final int size;
+
+  String get sizeLabel {
+    if (size <= 0) return '大小未知';
+    return '${(size / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+  }
+
+  factory VoiceModel.fromJson(Map<String, dynamic> json) {
+    return VoiceModel(id: (json['id'] ?? '').toString(), size: (json['size'] as num?)?.toInt() ?? 0);
+  }
+}
+
+/// edge-tts 的一个音色。
+class VoiceChoice {
+  const VoiceChoice({required this.id, required this.label});
+
+  final String id;
+  final String label;
+
+  factory VoiceChoice.fromJson(Map<String, dynamic> json) {
+    return VoiceChoice(id: (json['id'] ?? '').toString(), label: (json['label'] ?? '').toString());
+  }
+}
+
+/// /api/voice 的完整返回。
+class VoiceInfo {
+  const VoiceInfo({
+    required this.engine,
+    required this.ref,
+    required this.edgeVoice,
+    required this.localModel,
+    required this.refs,
+    required this.models,
+    required this.edgeVoices,
+    required this.ttsUp,
+    required this.modelLoaded,
+    required this.asrUp,
+  });
+
+  final String engine;
+  final String ref;
+  final String edgeVoice;
+  final String localModel;
+  final List<VoiceRef> refs;
+  final List<VoiceModel> models;
+  final List<VoiceChoice> edgeVoices;
+  final bool ttsUp;
+  final bool modelLoaded;
+  final bool asrUp;
+
+  bool get isLocal => engine == 'local';
+
+  factory VoiceInfo.fromJson(Map<String, dynamic> json) {
+    final tts = (json['tts'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+    return VoiceInfo(
+      engine: (json['engine'] ?? 'local').toString(),
+      ref: (json['ref'] ?? '').toString(),
+      edgeVoice: (json['edgeVoice'] ?? '').toString(),
+      localModel: (json['localModel'] ?? '').toString(),
+      refs: ((json['refs'] as List?) ?? const <dynamic>[])
+          .whereType<Map>()
+          .map((e) => VoiceRef.fromJson(e.cast<String, dynamic>()))
+          .toList(growable: false),
+      models: ((json['models'] as List?) ?? const <dynamic>[])
+          .whereType<Map>()
+          .map((e) => VoiceModel.fromJson(e.cast<String, dynamic>()))
+          .toList(growable: false),
+      edgeVoices: ((json['edgeVoices'] as List?) ?? const <dynamic>[])
+          .whereType<Map>()
+          .map((e) => VoiceChoice.fromJson(e.cast<String, dynamic>()))
+          .toList(growable: false),
+      ttsUp: tts['up'] == true,
+      modelLoaded: tts['modelLoaded'] == true,
+      asrUp: json['asrUp'] == true,
+    );
+  }
+}
+
+/// 试听结果。
+class VoiceTestResult {
+  const VoiceTestResult({
+    required this.engine,
+    required this.bytes,
+    required this.durationMs,
+    required this.elapsedMs,
+    required this.refName,
+  });
+
+  final String engine;
+  final int bytes;
+  final int durationMs;
+  final int elapsedMs;
+  final String refName;
+
+  factory VoiceTestResult.fromJson(Map<String, dynamic> json) {
+    return VoiceTestResult(
+      engine: (json['engine'] ?? '').toString(),
+      bytes: (json['bytes'] as num?)?.toInt() ?? 0,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      elapsedMs: (json['elapsedMs'] as num?)?.toInt() ?? 0,
+      refName: (json['ref'] ?? '').toString(),
+    );
+  }
+}

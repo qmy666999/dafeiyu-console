@@ -15,6 +15,7 @@ import 'admin_users.dart';
 import 'models.dart';
 import 'persona.dart';
 import 'search.dart';
+import 'voice.dart';
 import 'store.dart';
 import 'tasks.dart';
 
@@ -1009,10 +1010,31 @@ class _StatusPageState extends State<StatusPage> with WidgetsBindingObserver {
                 ] else ...<Widget>[
                   _SheetRow(label: '状态', value: row.detail),
                   const SizedBox(height: 16),
-                  Text(
-                    '这个服务暂时只能到服务器上重启，App 里先只做监控。',
-                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
+                  if (row.key == 'asr') ...<Widget>[
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          final nav = Navigator.of(context);
+                          Navigator.of(ctx).pop();
+                          nav.push(MaterialPageRoute<void>(
+                            builder: (_) => VoicePage(app: widget.app),
+                          ));
+                        },
+                        icon: const Icon(Icons.record_voice_over_rounded),
+                        label: const Text('声音与参考音频'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '换声音模型、参考音频和 edge 音色。参考音频改完下一条就生效，换模型要重启本地 TTS。',
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ] else
+                    Text(
+                      '这个服务暂时只能到服务器上重启，App 里先只做监控。',
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
                 ],
               ],
             ),

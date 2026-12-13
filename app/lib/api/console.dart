@@ -770,6 +770,43 @@ class ApiClient {
     if (data is Map<String, dynamic>) return data;
     throw ApiException('服务器返回缺少 data 字段');
   }
+
+  // ---------------- 语音：引擎 / 声音模型 / 参考音频 ----------------
+
+  Future<VoiceInfo> voiceInfo() async {
+    final body = await _get('/api/voice', actionTimeout);
+    return VoiceInfo.fromJson(_dataMap(body));
+  }
+
+  Future<({bool needsRestart, String localModel})> saveVoice({
+    String? engine,
+    String? ref,
+    String? edgeVoice,
+    String? localModel,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (engine != null) payload['engine'] = engine;
+    if (ref != null) payload['ref'] = ref;
+    if (edgeVoice != null) payload['edge_voice'] = edgeVoice;
+    if (localModel != null) payload['local_model'] = localModel;
+    final body = await _post('/api/voice', payload, actionTimeout);
+    final d = _dataMap(body);
+    final cfg = (d['config'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+    return (
+      needsRestart: d['needsRestart'] == true,
+      localModel: (cfg['local_model'] ?? '').toString(),
+    );
+  }
+
+  Future<VoiceTestResult> testVoice(String text) async {
+    final body = await _post('/api/voice/test', <String, dynamic>{'text': text}, const Duration(seconds: 240));
+    return VoiceTestResult.fromJson(_dataMap(body));
+  }
+
+  Future<bool> restartLocalVoice() async {
+    final body = await _post('/api/voice/restart-local', const <String, dynamic>{}, const Duration(seconds: 150));
+    return _dataMap(body)['up'] == true;
+  }
 }
 
 /// 把底层异常翻译成能直接给用户看的一句话。
